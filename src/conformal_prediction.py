@@ -1,9 +1,12 @@
-"""Adaptive Conformal Prediction for Driver Ocular States.
+"""Conformal prediction sets for driver ocular states.
 
-Provides distribution-free, finite-sample coverage guarantees for eye quality
-and closure classification. Replaces rigid point predictions with mathematically
-grounded prediction sets C(x) that explicitly flag ambiguity and out-of-distribution
-conditions under variable driving environments.
+Replaces point predictions with sets C(x) = {c : p_c >= 1 - q_hat} that flag
+ambiguity when more than one class stays plausible.
+
+The marginal coverage guarantee P(y in C(x)) >= 1 - alpha holds ONLY when q_hat is
+the split-conformal quantile of nonconformity scores (1 - p_true) computed on a
+held-out calibration set that is exchangeable with deployment data. A q_hat that
+was not calibrated that way (the default below) carries no guarantee.
 """
 
 from __future__ import annotations
@@ -31,9 +34,11 @@ class ConformalPredictionResult:
 
 class ConformalEyePredictor:
     """
-    Adaptive Conformal Inference (ACI) engine for multi-class ocular states.
-    Guarantees that the true label is contained in the prediction set with
-    probability >= 1 - alpha.
+    Conformal prediction sets for multi-class ocular states, with an optional
+    online adjustment of the threshold (ACI, Gibbs & Candes 2021).
+
+    `default_quantile` is an uncalibrated placeholder until `conformal_quantile`
+    is loaded from a calibration file produced on held-out data.
     """
 
     def __init__(
@@ -83,17 +88,10 @@ class ConformalEyePredictor:
         # Inclusion criterion: s_i <= q_hat  <=>  p_i >= 1 - q_hat
         threshold = max(0.0, 1.0 - self.q_hat)
 
+        # No fallback: an empty set is a legitimate outcome (no class plausible at
+        # this coverage level) and must not be padded, or the coverage statement
+        # would no longer describe the sets that are actually returned.
         included_indices = [i for i, p in enumerate(probs) if p >= threshold]
-
-        # If thresholding yielded empty, check the cumulative distribution to ensure coverage
-        if not included_indices:
-            sorted_indices = np.argsort(-probs)
-            cum_prob = 0.0
-            for idx in sorted_indices:
-                cum_prob += probs[idx]
-                included_indices.append(int(idx))
-                if cum_prob >= self.target_coverage:
-                    break
 
         included_classes = tuple(CLASS_NAMES[i] for i in included_indices)
         set_size = len(included_classes)
@@ -113,12 +111,16 @@ class ConformalEyePredictor:
             confidence_margin=margin,
         )
 
-    def adapt_online(self, was_correct: bool) -> None:
+    def adapt_online(self, was_covered: bool) -> None:
         """
-        Adaptive Conformal Inference (ACI) step.
-        Updates the quantile online:
-            q_{t+1} = q_t + gamma * (alpha - err_t)
-        where err_t = 0 if label in set, 1 otherwise.
+        One ACI step; requires the true label of the frame, so it is only usable
+        offline or with delayed ground truth.
+
+        A set contains class c when p_c >= 1 - q_hat, so a LARGER q_hat gives
+        LARGER sets. A miss must therefore raise q_hat and a hit lower it slightly:
+            q_{t+1} = q_t + gamma * (err_t - alpha),   err_t = 1 if label not in set
+        The equilibrium is stable: its long-run miss rate converges to alpha.
+        (The opposite sign is a positive-feedback loop that runs to the clip bounds.)
         """
-        err_t = 0.0 if was_correct else 1.0
-        self.q_hat = float(np.clip(self.q_hat + self.gamma * (self.alpha - err_t), 0.1, 0.99))
+        err_t = 0.0 if was_covered else 1.0
+        self.q_hat = float(np.clip(self.q_hat + self.gamma * (err_t - self.alpha), 0.1, 0.99))

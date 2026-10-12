@@ -23,7 +23,27 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--train-ratio", type=float, default=0.70)
     parser.add_argument("--val-ratio", type=float, default=0.15)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace a non-empty --output without prompting.",
+    )
     return parser.parse_args()
+
+
+def confirm_overwrite(output: Path) -> bool:
+    """Interactively asks whether to replace a non-empty output directory.
+
+    Treats no stdin (EOF) or Ctrl+C the same as answering "no", rather than
+    crashing with a traceback when run from a non-interactive context.
+    """
+    try:
+        response = input(f"Output directory is not empty: {output}\nOverwrite it? [y/N]: ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+
+    return response in ("y", "yes")
 
 
 def validate_ratios(train_ratio: float, val_ratio: float) -> None:
@@ -45,14 +65,23 @@ def split_paths(paths: list[Path], train_ratio: float, val_ratio: float) -> dict
     }
 
 
-def prepare_dataset(source: Path, output: Path, train_ratio: float, val_ratio: float, seed: int) -> None:
+def prepare_dataset(
+    source: Path, output: Path, train_ratio: float, val_ratio: float, seed: int, overwrite: bool = False
+) -> None:
     validate_ratios(train_ratio, val_ratio)
     if not source.is_dir():
         raise FileNotFoundError(f"Source dataset directory does not exist: {source}")
+
     if output.exists() and any(output.iterdir()):
-        raise FileExistsError(
-            f"Output directory is not empty: {output}. Choose a new output path to avoid overwriting a split."
-        )
+        if not overwrite and not confirm_overwrite(output):
+            raise FileExistsError(
+                f"Output directory is not empty: {output}. Choose a new output path, "
+                "or re-run with --overwrite / confirm the prompt to replace it."
+            )
+        # Clear it fully rather than copying over the top of it -- a stale
+        # split with a different class balance could otherwise leave old
+        # files behind that don't belong to this run.
+        shutil.rmtree(output)
 
     output.mkdir(parents=True, exist_ok=True)
     rng = random.Random(seed)
@@ -108,4 +137,5 @@ if __name__ == "__main__":
         train_ratio=arguments.train_ratio,
         val_ratio=arguments.val_ratio,
         seed=arguments.seed,
+        overwrite=arguments.overwrite,
     )

@@ -134,7 +134,8 @@ def get_head_pose_vector(landmarks):
         ]
 
     These vectors are relative geometric measurements, not true yaw,
-    pitch and roll angles.
+    pitch and roll angles. `landmarks` must be in isotropic (pixel) units --
+    see extract_raw_features -- not MediaPipe's per-axis-normalized values.
     """
     points = np.asarray(landmarks, dtype=np.float64)
 

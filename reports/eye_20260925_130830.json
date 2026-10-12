@@ -1,0 +1,110 @@
+{
+  "command": "eye",
+  "data": {
+    "path": "C:\\goreski\\projects\\EyeTracking\\data\\eye_quality_split",
+    "cal_split": "val",
+    "test_split": "test",
+    "cal_counts": {
+      "open_visible": 17,
+      "closed": 22,
+      "occluded": 16,
+      "sunglasses": 23
+    },
+    "test_counts": {
+      "open_visible": 17,
+      "closed": 21,
+      "occluded": 16,
+      "sunglasses": 24
+    },
+    "subject_independent": false
+  },
+  "warnings": [
+    "Image-level split: images of the same subject can appear on both sides, so these numbers are optimistic and are NOT subject-independent. Use a manifest split (evaluation.splits) for reported results.",
+    "The calibration split is the validation split, which the deployed temperature and the checkpoint selection already used; conformal scores computed on it are slightly optimistic."
+  ],
+  "temperature": 0.8534291386604309,
+  "classifier": {
+    "accuracy": 0.8974358974358975,
+    "ci95": [
+      0.8104536622780937,
+      0.9471072847219651
+    ],
+    "n": 78,
+    "per_class": {
+      "open_visible": {
+        "precision": 0.875,
+        "recall": 0.8235294117647058,
+        "f1": 0.8484848484848485,
+        "support": 17
+      },
+      "closed": {
+        "precision": 0.8333333333333334,
+        "recall": 0.9523809523809523,
+        "f1": 0.888888888888889,
+        "support": 21
+      },
+      "occluded": {
+        "precision": 1.0,
+        "recall": 0.75,
+        "f1": 0.8571428571428571,
+        "support": 16
+      },
+      "sunglasses": {
+        "precision": 0.9230769230769231,
+        "recall": 1.0,
+        "f1": 0.9600000000000001,
+        "support": 24
+      }
+    },
+    "ece": 0.06694810299171428,
+    "nll": 0.21595770273093784,
+    "brier": 0.12026791299142878
+  },
+  "conformal": {
+    "alpha": 0.05,
+    "n_cal": 78,
+    "q_hat_calibrated": 0.9563626524145429,
+    "calibrated": {
+      "coverage": 1.0,
+      "coverage_ci95": [
+        0.9530605462258804,
+        1.0
+      ],
+      "mean_set_size": 1.6282051282051282,
+      "empty_set_rate": 0.0,
+      "singleton_rate": 0.6666666666666666
+    },
+    "q_hat_default": 0.88,
+    "default_uncalibrated": {
+      "coverage": 1.0,
+      "coverage_ci95": [
+        0.9530605462258804,
+        1.0
+      ],
+      "mean_set_size": 1.3076923076923077,
+      "empty_set_rate": 0.0,
+      "singleton_rate": 0.782051282051282
+    }
+  },
+  "provenance": {
+    "timestamp_utc": "2026-09-25T11:08:30+00:00",
+    "seed": 0,
+    "git_commit": "e75ea85cce1d85b20d301c5cc574d134f3224e77",
+    "git_dirty": true,
+    "python": "3.12.12",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "processor": "Intel64 Family 6 Model 140 Stepping 1, GenuineIntel",
+    "packages": {
+      "numpy": "2.5.1",
+      "scipy": "1.18.0",
+      "onnxruntime": "1.29.0",
+      "opencv-python": "5.0.0.93",
+      "mediapipe": "0.10.14"
+    },
+    "file_sha256": {
+      "model": "224a498e63b0ec8ed5ccc055ce74d7a43743a9d2b29af6a253fd6881b6a61e30",
+      "temperature_json": "dd48824a675ed7a0f7a7e9bd6e797d96c868cf299fdda360bff3d0c4f80ff921"
+    },
+    "data_sha256": "7def49a191c0ecc15770158db38c0c2504cfc8f0a032fe1496870abe40e47deb"
+  }
+}

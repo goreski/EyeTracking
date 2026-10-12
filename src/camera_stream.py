@@ -246,7 +246,10 @@ def process_driver_frame(frame):
     frame = detector.draw_mesh(frame, detection_results)
 
     # 2. Extract raw landmark feature coordinates
-    raw_features = extract_raw_features(detection_results.multi_face_landmarks)
+    frame_height, frame_width = frame.shape[:2]
+    raw_features = extract_raw_features(
+        detection_results.multi_face_landmarks, frame_width, frame_height
+    )
     
     if raw_features is None:
         cv2.putText(
@@ -290,9 +293,6 @@ def process_driver_frame(frame):
         if len(calibration_buffer) >= REQUIRED_CALIBRATION_FRAMES:
             # Trigger the mathematical averaging once we have enough frames
             calibrator.calibrate(calibration_buffer)
-            # Adapt the spherical road center to the driver's forward baseline
-            baseline_forward = calibrator.baseline_features[4:7]
-            spherical_estimator.adapt_road_center(baseline_forward)
             calibration_buffer.clear() # Free memory
             
     else:

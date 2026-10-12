@@ -4,7 +4,7 @@ Usage:
     python main.py                     # Runs live camera stream on default camera (index 0)
     python main.py --camera 1          # Runs live camera stream on camera index 1
     python main.py --basler            # Runs with Basler USB3 Vision / GenICam camera
-    python main.py --test              # Runs offline probabilistic pipeline test suite
+    python main.py --test              # Runs every test file in tests/
 """
 
 import argparse
@@ -33,11 +33,17 @@ def main():
     args = parse_arguments()
 
     if args.test:
-        print("[INFO] Running probabilistic pipeline test suite...")
         import subprocess
-        test_script = Path(__file__).resolve().parent / "tests" / "test_probabilistic_pipeline.py"
-        result = subprocess.run([sys.executable, str(test_script)])
-        sys.exit(result.returncode)
+        test_scripts = sorted((Path(__file__).resolve().parent / "tests").glob("test_*.py"))
+        failed = []
+        for script in test_scripts:
+            print(f"[INFO] Running {script.name}...")
+            if subprocess.run([sys.executable, str(script)]).returncode != 0:
+                failed.append(script.name)
+        print(f"[INFO] {len(test_scripts) - len(failed)}/{len(test_scripts)} test files passed.")
+        if failed:
+            print(f"[FAILED] {', '.join(failed)}")
+        sys.exit(1 if failed else 0)
 
     if args.basler:
         os.environ["USE_BASLER_CAMERA"] = "true"

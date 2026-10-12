@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import numpy as np
+from scipy.special import ive
 
 
 @dataclass(frozen=True)
@@ -90,41 +91,40 @@ class SphericalAttentionResult:
     zone_probabilities: dict[str, float]
 
 
+_CAP_QUADRATURE_NODES, _CAP_QUADRATURE_WEIGHTS = np.polynomial.legendre.leggauss(96)
+
+
 def vmf_spherical_cap_probability(mu_sample: np.ndarray, mu_cap: np.ndarray, theta_rad: float, kappa: float) -> float:
     """
-    Computes the exact closed-form integral of a von Mises-Fisher distribution
-    centered at `mu_sample` with concentration `kappa` over a spherical cap centered
-    at `mu_cap` with half-angle `theta_rad`.
+    P(x in cap) for x ~ vMF(mu_sample, kappa) on S^2, where the cap is centred at
+    `mu_cap` with half-angle `theta_rad`.
 
-    For the aligned case (mu_sample == mu_cap), the cumulative mass on S^2 is:
-        P(x^T mu >= cos(theta)) = (1 - exp(-kappa * (1 - cos(theta)))) / (1 - exp(-2 * kappa))
+    Only the aligned case (delta = 0) has an elementary closed form. In general, with
+    delta the angle between mu_sample and mu_cap and (psi, phi) polar coordinates
+    around the cap centre, the azimuthal integral is 2*pi*I0(kappa*sin(delta)*sin(psi)),
+    which leaves a smooth 1-D integral over psi in [0, theta]:
 
-    For general angles, the effective overlap is modulated by the geodesic angular
-    separation delta = arccos(mu_sample^T mu_cap).
+        P = kappa / (1 - exp(-2 kappa))
+            * integral_0^theta exp(kappa (cos(delta - psi) - 1)) * ive(0, kappa sin(delta) sin(psi)) * sin(psi) dpsi
+
+    evaluated here with 96-node Gauss-Legendre quadrature (exponentially scaled Bessel
+    `ive`, so it stays finite for large kappa). Monotone in delta and continuous at the
+    cap boundary, unlike any ad-hoc interpolation.
     """
     kappa = float(max(kappa, 1e-3))
-    cos_theta = float(np.cos(theta_rad))
+    theta = float(np.clip(theta_rad, 1e-9, np.pi))
     cos_delta = float(np.clip(np.dot(mu_sample, mu_cap), -1.0, 1.0))
     delta = float(np.arccos(cos_delta))
 
-    # If sample is well inside the cap
-    if delta <= theta_rad:
-        # Core mass within the target cone
-        if kappa > 40.0:
-            core_prob = 1.0 - np.exp(-kappa * (1.0 - cos_theta))
-        else:
-            denom = 1.0 - np.exp(-2.0 * kappa)
-            core_prob = (1.0 - np.exp(-kappa * (1.0 - cos_theta))) / max(denom, 1e-12)
-
-        # Modulate by proximity to cap center
-        proximity_factor = np.exp(-0.5 * kappa * (delta / max(theta_rad, 1e-6)) ** 2)
-        return float(np.clip(core_prob * proximity_factor, 1e-6, 1.0))
-    else:
-        # Distance from the edge of the spherical cap
-        angular_excess = delta - theta_rad
-        # Exponential tail falloff dictated by vMF concentration kappa
-        tail_prob = np.exp(-kappa * (1.0 - np.cos(angular_excess)))
-        return float(np.clip(tail_prob * 0.1, 1e-8, 1.0))
+    psi = 0.5 * theta * (_CAP_QUADRATURE_NODES + 1.0)
+    weights = 0.5 * theta * _CAP_QUADRATURE_WEIGHTS
+    integrand = (
+        np.exp(kappa * (np.cos(delta - psi) - 1.0))
+        * ive(0, kappa * np.sin(delta) * np.sin(psi))
+        * np.sin(psi)
+    )
+    mass = kappa / (1.0 - np.exp(-2.0 * kappa)) * float(np.sum(weights * integrand))
+    return float(np.clip(mass, 0.0, 1.0))
 
 
 class SphericalAttentionEstimator:
@@ -139,29 +139,6 @@ class SphericalAttentionEstimator:
     ):
         self.aois = aois
         self.base_concentration = base_concentration
-        self._road_aoi_index = next(
-            (i for i, aoi in enumerate(self.aois) if aoi.category == "road"), 0
-        )
-
-    def adapt_road_center(self, calibrated_road_vector: np.ndarray) -> None:
-        """
-        Calibrates the 'Windshield / Road Ahead' AOI center to match the driver's
-        neutral calibrated baseline vector.
-        """
-        norm = np.linalg.norm(calibrated_road_vector)
-        if norm > 1e-6:
-            unit_road = calibrated_road_vector / norm
-            # Reconstruct the AOI with the updated center
-            updated_aois = list(self.aois)
-            road_aoi = updated_aois[self._road_aoi_index]
-            updated_aois[self._road_aoi_index] = CockpitAOI(
-                name=road_aoi.name,
-                center_direction=unit_road,
-                angular_radius_rad=road_aoi.angular_radius_rad,
-                is_safe_driving_zone=road_aoi.is_safe_driving_zone,
-                category=road_aoi.category,
-            )
-            self.aois = tuple(updated_aois)
 
     def estimate(
         self,
@@ -169,8 +146,14 @@ class SphericalAttentionEstimator:
         tracking_confidence: float = 1.0,
     ) -> SphericalAttentionResult:
         """
-        Given a normalized 3D gaze/pose vector on S^2, calculates the posterior
-        probabilities across all cockpit Areas of Interest (AOIs).
+        Given a unit vector on S^2 expressed in the calibrated-neutral frame (the
+        neutral pose is [0, 0, 1], see GazeCalibrator.get_spherical_gaze_vector),
+        returns the normalized probability mass of each cockpit AOI cap plus a
+        background term.
+
+        This is a soft assignment (normalized cap masses), not a Bayesian
+        posterior over AOIs; the interim scoring is replaced by a fitted vMF
+        mixture posterior once zone data is available.
         """
         norm = np.linalg.norm(gaze_vector)
         if norm < 1e-6:

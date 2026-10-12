@@ -18,8 +18,14 @@ FORWARD_Y_INDEX = 5
 FORWARD_Z_INDEX = 6
 
 class GazeCalibrator:
-    def __init__(self, baseline_adaptation_rate: float = 0.01):
+    def __init__(self, baseline_adaptation_rate: float = 0.01, max_baseline_drift: float = 0.10):
         self.baseline_features: np.ndarray | None = None
+        # The baseline as first calibrated. adapt_baseline may move away from it
+        # by at most max_baseline_drift per component (~6 degrees at 0.10). Without
+        # this bound the baseline follows any slow enough head movement, so a
+        # gradual drift to a large angle is never seen as a deviation.
+        self.anchor_features: np.ndarray | None = None
+        self.max_baseline_drift = max_baseline_drift
         self.is_calibrated = False
         # Per-frame blend factor for adapt_baseline(): the one-time calibration
         # baseline doesn't perfectly match later "looking straight" readings --
@@ -36,6 +42,7 @@ class GazeCalibrator:
         Removes the current calibration baseline.
         """
         self.baseline_features = None
+        self.anchor_features = None
         self.is_calibrated = False
         print("[CALIBRATION RESET] Waiting for a new baseline.")
 
@@ -54,6 +61,7 @@ class GazeCalibrator:
             return False
 
         self.baseline_features = np.mean(frames, axis=0)
+        self.anchor_features = self.baseline_features.copy()
         self.is_calibrated = True
 
         print("[CALIBRATION SUCCESSFUL] New baseline established.")
@@ -123,9 +131,11 @@ class GazeCalibrator:
         rate = self.baseline_adaptation_rate
 
         def blend(index):
-            self.baseline_features[index] = (
-                (1.0 - rate) * self.baseline_features[index] + rate * raw_features[index]
-            )
+            blended = (1.0 - rate) * self.baseline_features[index] + rate * raw_features[index]
+            if self.anchor_features is not None:
+                anchor = self.anchor_features[index]
+                blended = float(np.clip(blended, anchor - self.max_baseline_drift, anchor + self.max_baseline_drift))
+            self.baseline_features[index] = blended
 
         if horizontal_neutral:
             blend(FORWARD_X_INDEX)
@@ -137,15 +147,30 @@ class GazeCalibrator:
             for index in (VERTICAL_X_INDEX, VERTICAL_Y_INDEX, VERTICAL_Z_INDEX, FORWARD_Z_INDEX):
                 blend(index)
 
-def extract_raw_features(multi_face_landmarks):
+# Bump whenever the meaning of the feature vector changes, so fitted artifacts
+# (thresholds, zone models, calibration baselines) built on an older definition
+# can be rejected instead of silently mismatched.
+FEATURE_VERSION = 2
+
+
+def extract_raw_features(multi_face_landmarks, image_width, image_height):
     """
     Extracts uncalibrated facial features from a MediaPipe result.
+
+    MediaPipe returns x and y normalized by image width and height separately
+    (and z on the same scale as x), so the raw values are anisotropic: the same
+    physical head rotation would produce a different response in yaw than in
+    pitch, depending on the frame's aspect ratio. Landmarks are converted to
+    pixel units first so EAR and the pose vectors are isotropic.
     """
     if not multi_face_landmarks:
         return None
 
     face_landmarks = multi_face_landmarks[0].landmark
-    landmarks = [[lm.x, lm.y, lm.z] for lm in face_landmarks]
+    landmarks = [
+        [lm.x * image_width, lm.y * image_height, lm.z * image_width]
+        for lm in face_landmarks
+    ]
 
     left_eye_idx = [159, 160, 145, 144, 33, 133]
     right_eye_idx = [386, 387, 374, 373, 362, 263]
