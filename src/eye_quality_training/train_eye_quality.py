@@ -6,6 +6,7 @@ import argparse
 import json
 from pathlib import Path
 import random
+import sys
 
 import numpy as np
 
@@ -273,4 +274,9 @@ def train(arguments: argparse.Namespace) -> None:
 
 
 if __name__ == "__main__":
+    # The ONNX exporter prints emoji; on a Windows console or pipe with a legacy
+    # code page that raises UnicodeEncodeError after training has finished.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     train(parse_arguments())

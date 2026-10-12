@@ -168,6 +168,28 @@ def fuse_eye_pair(
     )
 
 
+def _own_reading(result: EyeQualityResult | None) -> FusedEyeEstimate | None:
+    distribution = _open_closed_distribution(result)
+    return None if distribution is None else FusedEyeEstimate(distribution[0], inferred_from_other_eye=False)
+
+
+def average_eye_pair(
+    left: EyeQualityResult | None, right: EyeQualityResult | None
+) -> tuple[FusedEyeEstimate | None, FusedEyeEstimate | None]:
+    """Baseline: each eye's own open/closed reading, with no occlusion handling."""
+    return _own_reading(left), _own_reading(right)
+
+
+def drop_hidden_eye_pair(
+    left: EyeQualityResult | None, right: EyeQualityResult | None
+) -> tuple[FusedEyeEstimate | None, FusedEyeEstimate | None]:
+    """Baseline: a hidden eye is dropped rather than inferred from the other eye."""
+    return (
+        None if left is None or is_hidden(left) else _own_reading(left),
+        None if right is None or is_hidden(right) else _own_reading(right),
+    )
+
+
 def eyes_closed_probability(
     left_fused: FusedEyeEstimate | None, right_fused: FusedEyeEstimate | None
 ) -> float | None:

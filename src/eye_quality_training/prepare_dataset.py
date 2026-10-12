@@ -1,15 +1,40 @@
-"""Create a reproducible train/validation/test split from collected eye patches."""
+"""Create a reproducible dataset split from collected eye patches.
+
+Two modes:
+
+  Subject-level (use this for every reported number):
+      python prepare_dataset.py --manifest data/sessions/*/session_*/extracted/patches.csv
+                                --folds 5 --fold 0 --output data/eye_quality_cv/fold_0
+  reads crop manifests (from extract_session.py) that name the subject of every
+  crop, and splits by subject: fold `fold` is the test split, the remaining
+  subjects become train/val/cal/conf_cal (evaluation.splits.assign_cv_splits).
+  Without --folds it makes a single subject-level split (assign_splits).
+
+  Image-level (legacy, --source): class folders without subject ids, split per
+  image into train/val/test. Images of one person land on both sides, so its
+  numbers are optimistic and must not be reported as subject-independent.
+"""
 
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
 import csv
+import glob
+import json
 from pathlib import Path
 import random
 import shutil
+import sys
 from typing import Literal
 
 from labels import CLASS_NAMES
+
+SRC_DIRECTORY = Path(__file__).resolve().parents[1]
+if str(SRC_DIRECTORY) not in sys.path:
+    sys.path.insert(0, str(SRC_DIRECTORY))
+
+from evaluation.splits import assign_cv_splits, assign_splits, check_leakage, split_summary
 
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp"}
@@ -19,6 +44,25 @@ ManifestColumn = Literal["source", "split", "class", "destination"]
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=Path("data") / "eye_quality")
+    parser.add_argument(
+        "--manifest",
+        nargs="+",
+        default=None,
+        help="Crop manifests (patches.csv; globs allowed). Switches to the subject-level split.",
+    )
+    parser.add_argument("--folds", type=int, default=None, help="Subject-level k-fold cross-validation.")
+    parser.add_argument("--fold", type=int, default=0)
+    parser.add_argument(
+        "--frame-stride",
+        type=int,
+        default=5,
+        help="Keep every n-th frame per subject, session, segment and eye; adjacent frames are near-duplicates.",
+    )
+    parser.add_argument(
+        "--keep-blink-suspects",
+        action="store_true",
+        help="Keep crops labelled open whose EAR suggests a blink (dropped by default as likely label noise).",
+    )
     parser.add_argument("--output", type=Path, default=Path("data") / "eye_quality_split")
     parser.add_argument("--train-ratio", type=float, default=0.70)
     parser.add_argument("--val-ratio", type=float, default=0.15)
@@ -129,8 +173,94 @@ def prepare_dataset(
     print("[WARNING] This is an image-level split. For final evaluation, split entire drivers/sessions before collection.")
 
 
+def load_manifests(patterns: list[str]) -> list[dict[str, str]]:
+    """Rows of all crop manifests, with `path` made absolute."""
+    rows = []
+    files = sorted({Path(match) for pattern in patterns for match in glob.glob(pattern)} | {
+        Path(pattern) for pattern in patterns if Path(pattern).is_file()
+    })
+    if not files:
+        raise FileNotFoundError(f"No manifest matched: {patterns}")
+    for manifest in files:
+        with manifest.open(newline="", encoding="utf-8") as handle:
+            for row in csv.DictReader(handle):
+                row["path"] = str((manifest.parent / row["path"]).resolve())
+                rows.append(row)
+    print(f"[INFO] {len(rows)} crops from {len(files)} manifest(s)")
+    return rows
+
+
+def select_rows(rows: list[dict[str, str]], frame_stride: int, keep_blink_suspects: bool) -> list[dict[str, str]]:
+    """Crops usable as classifier ground truth, thinned to every n-th frame."""
+    usable = [
+        row for row in rows
+        if row["label"] in CLASS_NAMES
+        and row.get("in_margin", "0") == "0"
+        and (keep_blink_suspects or row.get("blink_suspect", "0") == "0" or row["label"] != "open_visible")
+    ]
+    groups: dict[tuple, list[dict[str, str]]] = defaultdict(list)
+    for row in usable:
+        groups[(row["source"], row["subject"], row.get("session", ""), row.get("segment_index", ""), row.get("eye", ""))].append(row)
+    selected = []
+    for group in groups.values():
+        group.sort(key=lambda r: int(r.get("frame_id") or 0))
+        selected += group[::frame_stride]
+    print(f"[INFO] {len(usable)} usable crops, {len(selected)} after keeping every {frame_stride}th frame")
+    return selected
+
+
+def prepare_subject_level(arguments: argparse.Namespace) -> None:
+    rows = select_rows(load_manifests(arguments.manifest), arguments.frame_stride, arguments.keep_blink_suspects)
+    if arguments.folds:
+        rows = assign_cv_splits(rows, fold=arguments.fold, n_folds=arguments.folds, seed=arguments.seed)
+    else:
+        rows = assign_splits(rows, seed=arguments.seed)
+
+    problems = check_leakage(rows)
+    if problems:
+        raise SystemExit("Leakage found, refusing to write the split:\n  " + "\n  ".join(problems))
+
+    output = arguments.output
+    if output.exists() and any(output.iterdir()):
+        if not arguments.overwrite and not confirm_overwrite(output):
+            raise FileExistsError(f"Output directory is not empty: {output}")
+        shutil.rmtree(output)
+
+    for row in rows:
+        source = Path(row["path"])
+        directory = output / row["split"] / row["label"]
+        directory.mkdir(parents=True, exist_ok=True)
+        destination = directory / f"{row['source']}_{row['subject']}_{row.get('session', '')}_{source.name}"
+        shutil.copy2(source, destination)
+        row["destination"] = str(destination)
+
+    # Class folders must exist in every split even when a class is absent there.
+    for split in {row["split"] for row in rows}:
+        for class_name in CLASS_NAMES:
+            (output / split / class_name).mkdir(parents=True, exist_ok=True)
+
+    columns = list(dict.fromkeys(key for row in rows for key in row))
+    with (output / "split_manifest.csv").open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(rows)
+
+    summary = split_summary(rows)
+    (output / "split_summary.json").write_text(
+        json.dumps({"seed": arguments.seed, "folds": arguments.folds, "fold": arguments.fold,
+                    "frame_stride": arguments.frame_stride, "splits": summary}, indent=2),
+        encoding="utf-8",
+    )
+    for split, entry in sorted(summary.items()):
+        print(f"[INFO] {split:9s} subjects={entry['subjects']:3d} crops={entry['rows']:6d} {entry['labels']}")
+    print(f"[SUCCESS] Subject-level split written to: {output.resolve()}")
+
+
 if __name__ == "__main__":
     arguments = parse_arguments()
+    if arguments.manifest:
+        prepare_subject_level(arguments)
+        raise SystemExit(0)
     prepare_dataset(
         source=arguments.source,
         output=arguments.output,

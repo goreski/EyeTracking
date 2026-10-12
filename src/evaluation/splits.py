@@ -79,6 +79,50 @@ def assign_splits(
     return out
 
 
+# Of the subjects that are not in the test fold.
+CV_RATIOS = {"train": 0.70, "val": 0.10, "cal": 0.10, "conf_cal": 0.10}
+
+
+def assign_cv_splits(
+    rows: Sequence[Mapping[str, str]],
+    fold: int,
+    n_folds: int,
+    seed: int = 0,
+    ratios: Mapping[str, float] = CV_RATIOS,
+    holdout_sources: Iterable[str] = (),
+) -> list[dict[str, str]]:
+    """Subject-level k-fold cross-validation. The subjects of fold `fold` are the
+    test split; the others are divided into train/val/cal/conf_cal. Across the
+    n_folds folds every subject is tested exactly once, which gives one result
+    per subject for paired significance tests even with a dozen subjects."""
+    if not 0 <= fold < n_folds:
+        raise ValueError(f"fold must be in [0, {n_folds}), got {fold}")
+    holdout_sources = set(holdout_sources)
+    subjects = sorted({subject_key(r) for r in rows if r["source"] not in holdout_sources})
+    if len(subjects) < n_folds:
+        raise ValueError(f"{n_folds} folds need at least {n_folds} subjects, got {len(subjects)}.")
+    random.Random(seed).shuffle(subjects)
+
+    test = subjects[fold::n_folds]
+    rest = [s for s in subjects if s not in set(test)]
+    random.Random(seed * 1009 + fold).shuffle(rest)
+    allocation = _allocate(len(rest), ratios)
+
+    assignment = {subject: "test" for subject in test}
+    cursor = 0
+    for name in ("conf_cal", "cal", "val", "train"):
+        for subject in rest[cursor:cursor + allocation[name]]:
+            assignment[subject] = name
+        cursor += allocation[name]
+
+    out = []
+    for row in rows:
+        new = dict(row)
+        new["split"] = HOLDOUT if row["source"] in holdout_sources else assignment[subject_key(row)]
+        out.append(new)
+    return out
+
+
 def check_leakage(rows: Sequence[Mapping[str, str]]) -> list[str]:
     """Returns human-readable problems; an empty list means no leakage was found."""
     problems = []

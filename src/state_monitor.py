@@ -42,24 +42,29 @@ class _DebouncedObservation:
     configured duration before it's treated as confirmed. This reduces false
     alarms caused by blinks, mirror checks, brief head movements, and
     landmark jitter.
+
+    `now` defaults to the monotonic clock; offline replay of a recorded session
+    passes each frame's recorded timestamp instead, so durations are measured
+    in recording time rather than in however long the replay takes.
     """
 
     def __init__(self, required_durations: dict[str, float], default_state: str):
         self.required_durations = required_durations
         self.default_state = default_state
         self.current_observation = default_state
-        self.observation_started_at = time.monotonic()
+        self.observation_started_at: float | None = None
         self.confirmed_state = default_state
 
     def reset(self):
         self.current_observation = self.default_state
-        self.observation_started_at = time.monotonic()
+        self.observation_started_at = None
         self.confirmed_state = self.default_state
 
-    def update(self, observation: str) -> tuple[str, float, bool]:
-        now = time.monotonic()
+    def update(self, observation: str, now: float | None = None) -> tuple[str, float, bool]:
+        if now is None:
+            now = time.monotonic()
 
-        if observation != self.current_observation:
+        if self.observation_started_at is None or observation != self.current_observation:
             self.current_observation = observation
             self.observation_started_at = now
 
@@ -220,6 +225,7 @@ class DriverStateMonitor:
         eyes_closed_probability=None,
         avg_ear=None,
         spherical_attention=None,
+        now: float | None = None,
     ):
         """
         Updates both temporal tracks and returns their independent results.
@@ -229,8 +235,8 @@ class DriverStateMonitor:
         )
         eye_observation = self.classify_eye_state(eyes_closed_probability, avg_ear)
 
-        head_state, head_duration, head_confirmed = self._head_tracker.update(head_observation)
-        eye_state, eye_duration, eye_confirmed = self._eye_tracker.update(eye_observation)
+        head_state, head_duration, head_confirmed = self._head_tracker.update(head_observation, now)
+        eye_state, eye_duration, eye_confirmed = self._eye_tracker.update(eye_observation, now)
 
         return DriverStateResult(
             head_state=head_state,
@@ -246,8 +252,9 @@ class DriverStateMonitor:
             is_safe_aoi=spherical_attention.is_safe if spherical_attention else None,
         )
 
-    def update_face_missing(self):
-        now = time.monotonic()
+    def update_face_missing(self, now: float | None = None):
+        if now is None:
+            now = time.monotonic()
 
         if self.face_missing_started_at is None:
             self.face_missing_started_at = now

@@ -208,3 +208,22 @@ if __name__ == "__main__":
     test_conformal_quantile_with_tiny_calibration_set_includes_everything()
     test_provenance_records_the_essentials()
     print("\n[ALL EVALUATION TESTS PASSED]")
+
+
+def test_cv_folds_test_every_subject_exactly_once_without_leakage():
+    from evaluation.splits import assign_cv_splits
+
+    rows = _rows({"own": 13})
+    tested = []
+    for fold in range(5):
+        assigned = assign_cv_splits(rows, fold=fold, n_folds=5, seed=3)
+        assert check_leakage(assigned) == []
+        summary = split_summary(assigned)
+        assert set(summary) == {"train", "val", "cal", "conf_cal", "test"}
+        tested += sorted({r["subject"] for r in assigned if r["split"] == "test"})
+    assert sorted(tested) == sorted(str(s) for s in range(13))
+    again = assign_cv_splits(list(reversed(rows)), fold=2, n_folds=5, seed=3)
+    first = assign_cv_splits(rows, fold=2, n_folds=5, seed=3)
+    key = lambda r: r["path"]
+    assert {key(r): r["split"] for r in first} == {key(r): r["split"] for r in again}
+    print("[PASS] test_cv_folds_test_every_subject_exactly_once_without_leakage")
