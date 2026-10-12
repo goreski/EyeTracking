@@ -120,6 +120,7 @@ def _fuse_one_eye(
     other_eye: EyeQualityResult | None,
     this_conformal=None,
     other_conformal=None,
+    same_state_probability: float = SAME_STATE_PROBABILITY,
 ) -> FusedEyeEstimate | None:
     if this_eye is None:
         return None
@@ -145,7 +146,7 @@ def _fuse_one_eye(
     # Marginalize over the other eye's open/closed state using the assumed
     # binocular correlation: P(this=open) = sum_s P(this=open | other=s) P(other=s)
     inferred_open_probability = (
-        other_open * SAME_STATE_PROBABILITY + other_closed * (1.0 - SAME_STATE_PROBABILITY)
+        other_open * same_state_probability + other_closed * (1.0 - same_state_probability)
     )
     return FusedEyeEstimate(open_probability=inferred_open_probability, inferred_from_other_eye=True)
 
@@ -155,16 +156,19 @@ def fuse_eye_pair(
     right: EyeQualityResult | None,
     left_conformal=None,
     right_conformal=None,
+    same_state_probability: float | None = None,
 ) -> tuple[FusedEyeEstimate | None, FusedEyeEstimate | None]:
     """Infers each eye's open-probability, borrowing from the other eye when
     this eye is occluded/ambiguous and the other eye is not.
 
     An eye gets None when it has no usable evidence: no crop, or hidden while
     the other eye is hidden too (bilateral occlusion or sunglasses).
+    `same_state_probability` (rho) defaults to the fitted or assumed module value.
     """
+    rho = SAME_STATE_PROBABILITY if same_state_probability is None else same_state_probability
     return (
-        _fuse_one_eye(left, right, left_conformal, right_conformal),
-        _fuse_one_eye(right, left, right_conformal, left_conformal),
+        _fuse_one_eye(left, right, left_conformal, right_conformal, rho),
+        _fuse_one_eye(right, left, right_conformal, left_conformal, rho),
     )
 
 

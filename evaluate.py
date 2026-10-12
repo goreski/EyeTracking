@@ -103,6 +103,19 @@ def _load_split(model: EyeQualityModel, data: Path, split: str):
     return np.array(probs), np.array(labels), paths, count_by_class
 
 
+def _untempered(probs: np.ndarray, temperature: float) -> np.ndarray:
+    """Softmax probabilities at T = 1 from those at T: p_1 is proportional to p_T ** T."""
+    logits = temperature * np.log(np.clip(probs, 1e-300, 1.0))
+    logits -= logits.max(axis=1, keepdims=True)
+    exp = np.exp(logits)
+    return exp / exp.sum(axis=1, keepdims=True)
+
+
+def _calibration_metrics(probs: np.ndarray, labels: np.ndarray) -> dict:
+    return {"ece": expected_calibration_error(probs, labels), "nll": negative_log_likelihood(probs, labels),
+            "brier": brier_score(probs, labels)}
+
+
 def _subjects_by_path(data: Path) -> dict[Path, str] | None:
     manifest = data / "split_manifest.csv"
     if not manifest.is_file():
@@ -160,9 +173,11 @@ def command_eye(args: argparse.Namespace) -> Path:
         "classifier": {
             **accuracy_with_ci(test_labels, predictions),
             "per_class": per_class_metrics(test_labels, predictions, CLASS_NAMES),
+            "macro_f1": float(np.mean([m["f1"] for m in per_class_metrics(test_labels, predictions, CLASS_NAMES).values()])),
             "ece": expected_calibration_error(test_probs, test_labels),
             "nll": negative_log_likelihood(test_probs, test_labels),
             "brier": brier_score(test_probs, test_labels),
+            "before_temperature_scaling": _calibration_metrics(_untempered(test_probs, model.temperature), test_labels),
         },
         "conformal": {
             "alpha": args.alpha,
@@ -202,7 +217,9 @@ def _print_eye_summary(report: dict, path: Path) -> None:
     print(f"accuracy {c['accuracy']:.3f}  95% CI [{c['ci95'][0]:.3f}, {c['ci95'][1]:.3f}]  n={c['n']}")
     for name, m in c["per_class"].items():
         print(f"  {name:13s} P={m['precision']:.3f} R={m['recall']:.3f} F1={m['f1']:.3f} n={m['support']}")
-    print(f"ECE {c['ece']:.3f}  NLL {c['nll']:.3f}  Brier {c['brier']:.3f}")
+    b = c["before_temperature_scaling"]
+    print(f"ECE {c['ece']:.3f}  NLL {c['nll']:.3f}  Brier {c['brier']:.3f}   "
+          f"(T=1: ECE {b['ece']:.3f}  NLL {b['nll']:.3f}  Brier {b['brier']:.3f})")
     cal, default = q["calibrated"], q["default_uncalibrated"]
     print(f"conformal (alpha={q['alpha']}, n_cal={q['n_cal']}): q_hat={q['q_hat_calibrated']:.3f}  "
           f"test coverage {cal['coverage']:.3f}  mean set size {cal['mean_set_size']:.2f}")
@@ -255,13 +272,14 @@ def command_replay(args: argparse.Namespace) -> Path:
     if not sessions:
         raise SystemExit("No sessions found.")
 
-    methods = args.methods or list(rp.METHODS)
+    available = {**rp.METHODS, **(rp.RHO_SENSITIVITY if args.rho_sensitivity else {})}
+    methods = args.methods or list(available)
     results: dict[str, dict[str, dict]] = {m: {} for m in methods}
     for session in sessions:
         print(f"[INFO] {session.subject} ({session.directory.name}): {len(session.frames)} frames")
         probabilities = rp.eye_probabilities(session, model)
         for method in methods:
-            records = rp.replay(session, probabilities, rp.METHODS[method], q_hat=q_hat)
+            records = rp.replay(session, probabilities, available[method], q_hat=q_hat)
             entry = {
                 "frames": rp.frame_eye_metrics(records),
                 "events": rp.event_metrics(records, session.segments),
@@ -283,7 +301,7 @@ def command_replay(args: argparse.Namespace) -> Path:
         "q_hat": q_hat,
         "alpha": args.alpha,
         "warnings": warnings,
-        "methods": {m: rp.METHODS[m].__dict__ for m in methods},
+        "methods": {m: available[m].__dict__ for m in methods},
         "summary": summary,
         "tests": tests,
         "per_subject": per_subject,
@@ -548,6 +566,8 @@ def main() -> None:
     rep.add_argument("--q-hat", type=float, default=None, help="Override the conformal threshold.")
     rep.add_argument("--alpha", type=float, default=0.05)
     rep.add_argument("--methods", nargs="*", default=None)
+    rep.add_argument("--rho-sensitivity", action="store_true",
+                     help="Also replay the proposed method with rho in {0.5, 0.7, 0.8, 0.9, 0.99}.")
     rep.add_argument("--seed", type=int, default=0)
     rep.add_argument("--out", type=Path, default=ROOT / "reports")
     rep.set_defaults(func=command_replay)

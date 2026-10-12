@@ -46,7 +46,19 @@ def wilcoxon_vs_reference(per_subject: Mapping[str, Mapping[str, float]], refere
             entry.update(statistic=None, p_value=None,
                          median_difference=float(np.median(differences)) if differences else None)
         out[method] = entry
+    _holm(out)
     return out
+
+
+def _holm(results: dict) -> None:
+    """Adds Holm-adjusted p-values (family = the comparisons in `results`)."""
+    tested = sorted((r["p_value"], m) for m, r in results.items() if r.get("p_value") is not None)
+    running = 0.0
+    for rank, (p, method) in enumerate(tested):
+        running = max(running, min(1.0, (len(tested) - rank) * p))
+        results[method]["p_holm"] = running
+    for r in results.values():
+        r.setdefault("p_holm", None)
 
 
 def friedman(per_subject: Mapping[str, Mapping[str, float]]) -> dict:

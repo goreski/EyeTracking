@@ -52,6 +52,9 @@ class PipelineConfig:
     # Fusion only: whether a conformal set that can't rule out occlusion also
     # marks an eye unreliable (second condition of the reliability rule).
     conformal_reliability: bool = True
+    # Fusion only: binocular agreement prior rho; None = the fitted or assumed
+    # value of eye_pair_fusion (set explicitly for the sensitivity analysis).
+    same_state_probability: float | None = None
     head_method: str = "vmf"
     adapt_baseline: bool = True
     calibration_frames: int = 90  # ~3 s at 30 FPS
@@ -257,6 +260,7 @@ class DriverMonitoringPipeline:
                 right,
                 left_conformal=result.left_conformal if use_sets else None,
                 right_conformal=result.right_conformal if use_sets else None,
+                same_state_probability=self.config.same_state_probability,
             )
         elif method == "drop_hidden":
             result.left_fused, result.right_fused = drop_hidden_eye_pair(left, right)

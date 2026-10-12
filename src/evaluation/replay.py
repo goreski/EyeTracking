@@ -42,6 +42,9 @@ METHODS = {
     "angle_thresholds": PipelineConfig(head_method="thresholds"),
     "no_baseline_adaptation": PipelineConfig(adapt_baseline=False),
 }
+# Sensitivity of the fusion to the binocular agreement prior rho (0.5 = no information).
+RHO_SENSITIVITY = {f"proposed_rho_{rho:g}": PipelineConfig(same_state_probability=rho)
+                   for rho in (0.5, 0.7, 0.8, 0.9, 0.99)}
 EYE_METHODS = ("proposed", "fusion_without_conformal", "drop_hidden_eye", "average_both_eyes", "ear_threshold")
 HEAD_METHODS = ("proposed", "angle_thresholds", "no_baseline_adaptation")
 
@@ -138,7 +141,8 @@ def replay(session: Session, probabilities: dict, config: PipelineConfig, q_hat:
         result = pipeline.step(face_found, raw, left, right, now=float(frame["t_s"]))
 
         record = {key: frame[key] for key in ("frame_index", "t_s", "segment_index", "scenario", "zone", "in_margin",
-                                               "left_state", "right_state", "mesh_left_class", "mesh_right_class")
+                                               "left_state", "right_state", "mesh_left_class", "mesh_right_class",
+                                               "blink_suspect")
                   if key in frame}
         record["t_s"] = float(frame["t_s"])
         record["segment_index"] = int(frame["segment_index"])
@@ -205,8 +209,9 @@ def _visibility(record: dict) -> str | None:
 
 def frame_eye_metrics(records: list[dict]) -> dict:
     """Per-frame eye-state decisions (before debouncing), by how many eyes the
-    protocol says the camera can see."""
-    conditions = {name: (lambda r, name=name: _visibility(r) == name)
+    protocol says the camera can see. Likely natural blinks inside "open"
+    segments are left out, as in the classifier data: their label is wrong."""
+    conditions = {name: (lambda r, name=name: _visibility(r) == name and r.get("blink_suspect") != "1")
                   for name in ("both_visible", "one_eye_covered", "both_hidden")}
     out = {}
     for name, condition in conditions.items():
