@@ -25,6 +25,7 @@ from models.eye_quality import CLASS_NAMES, EyeQualityResult
 OPEN_INDEX = CLASS_NAMES.index("open_visible")
 CLOSED_INDEX = CLASS_NAMES.index("closed")
 OCCLUDED_INDEX = CLASS_NAMES.index("occluded")
+SUNGLASSES_INDEX = CLASS_NAMES.index("sunglasses")
 
 # P(this eye open | other eye open), used symmetrically for P(closed | closed)
 # too. Falls back to this assumption until a fitted value is available.
@@ -51,10 +52,13 @@ def _load_same_state_probability() -> float:
 
 SAME_STATE_PROBABILITY = _load_same_state_probability()
 
-# Occluded-class probability above which an eye's own open/closed read is
-# treated as unreliable and worth replacing with an inference from the
-# other eye instead.
-OCCLUSION_TRUST_THRESHOLD = 0.5
+# P(occluded) + P(sunglasses) at or above which an eye counts as hidden: the
+# classifier thinks it more likely cannot be seen than can, so its own
+# open/closed read is discarded.
+HIDDEN_PROBABILITY_THRESHOLD = 0.5
+
+READABLE_CLASSES = ("open_visible", "closed")
+UNREADABLE_CLASSES = ("occluded", "sunglasses")
 
 
 @dataclass(frozen=True)
@@ -80,6 +84,37 @@ def _open_closed_distribution(result: EyeQualityResult | None) -> tuple[float, f
     return open_probability / total, closed_probability / total
 
 
+def is_hidden(result: EyeQualityResult) -> bool:
+    """True when the classifier thinks this eye is more likely occluded or behind
+    sunglasses than visible, so its open/closed probabilities carry no evidence."""
+    hidden_probability = result.probabilities[OCCLUDED_INDEX] + result.probabilities[SUNGLASSES_INDEX]
+    return hidden_probability >= HIDDEN_PROBABILITY_THRESHOLD
+
+
+def _is_readable_singleton(conformal) -> bool:
+    """True when the conformal set is exactly {open} or {closed}."""
+    return (
+        conformal is not None
+        and conformal.is_singleton
+        and conformal.prediction_set[0] in READABLE_CLASSES
+    )
+
+
+def is_unreliable(this_eye: EyeQualityResult, this_conformal=None, other_conformal=None) -> bool:
+    """An eye's own read is set aside if it is hidden, or if occlusion/sunglasses
+    can't be ruled out at the conformal level while the other eye is clearly
+    readable (so borrowing from it is the better bet)."""
+    if is_hidden(this_eye):
+        return True
+
+    return (
+        this_conformal is not None
+        and this_conformal.is_ambiguous
+        and any(cls in this_conformal.prediction_set for cls in UNREADABLE_CLASSES)
+        and _is_readable_singleton(other_conformal)
+    )
+
+
 def _fuse_one_eye(
     this_eye: EyeQualityResult | None,
     other_eye: EyeQualityResult | None,
@@ -89,27 +124,21 @@ def _fuse_one_eye(
     if this_eye is None:
         return None
 
-    # Consider this eye unreliable if:
-    # 1. Occlusion probability exceeds threshold, OR
-    # 2. Conformal set is ambiguous and contains 'occluded' or 'sunglasses', while other eye is a clear singleton
-    this_eye_occluded = this_eye.probabilities[OCCLUDED_INDEX] >= OCCLUSION_TRUST_THRESHOLD
-    if (
-        not this_eye_occluded
-        and this_conformal is not None
-        and this_conformal.is_ambiguous
-        and any(cls in this_conformal.prediction_set for cls in ("occluded", "sunglasses"))
-        and other_conformal is not None
-        and other_conformal.is_singleton
-    ):
-        this_eye_occluded = True
-
-    other_distribution = _open_closed_distribution(other_eye)
-
-    if not this_eye_occluded or other_distribution is None:
+    if not is_unreliable(this_eye, this_conformal, other_conformal):
         own_distribution = _open_closed_distribution(this_eye)
         if own_distribution is None:
             return None
         return FusedEyeEstimate(open_probability=own_distribution[0], inferred_from_other_eye=False)
+
+    # This eye's own read is discarded. Borrow from the other eye only if that
+    # eye can itself be seen: two hidden eyes carry no evidence about each
+    # other, so the estimate is left unknown rather than inferred circularly.
+    if other_eye is None or is_hidden(other_eye):
+        return None
+
+    other_distribution = _open_closed_distribution(other_eye)
+    if other_distribution is None:
+        return None
 
     other_open, other_closed = other_distribution
 
@@ -129,6 +158,9 @@ def fuse_eye_pair(
 ) -> tuple[FusedEyeEstimate | None, FusedEyeEstimate | None]:
     """Infers each eye's open-probability, borrowing from the other eye when
     this eye is occluded/ambiguous and the other eye is not.
+
+    An eye gets None when it has no usable evidence: no crop, or hidden while
+    the other eye is hidden too (bilateral occlusion or sunglasses).
     """
     return (
         _fuse_one_eye(left, right, left_conformal, right_conformal),
@@ -141,9 +173,9 @@ def eyes_closed_probability(
 ) -> float | None:
     """Averages both eyes' closed-probability into one drowsiness signal.
 
-    Returns None when neither eye has an estimate (model unavailable, or no
-    eye crop this frame) so callers can fall back to a non-ML signal instead
-    of silently treating "unknown" as "eyes open".
+    Returns None when neither eye has an estimate (model unavailable, no eye
+    crop this frame, or both eyes hidden) so callers report the eye state as
+    unknown instead of silently treating "unknown" as "eyes open".
     """
     open_probabilities = [
         estimate.open_probability for estimate in (left_fused, right_fused) if estimate is not None

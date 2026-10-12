@@ -1,6 +1,10 @@
 import time
 from dataclasses import dataclass
 
+EYES_CLOSED = "Drowsy / Eyes Closed"
+EYES_OPEN = "Eyes Open"
+EYE_STATE_UNKNOWN = "Eye State Unknown"
+
 
 @dataclass
 class SingleStateResult:
@@ -94,6 +98,7 @@ class DriverStateMonitor:
         downward_duration=1.5,
         upward_duration=1.5,
         eyes_closed_duration=1.2,
+        eye_unknown_duration=1.0,
     ):
         self.sideways_threshold = sideways_threshold
         # vertical_deviation is read from FORWARD_Y_INDEX (see metrics.py):
@@ -101,8 +106,9 @@ class DriverStateMonitor:
         self.downward_threshold = downward_threshold
         self.upward_threshold = upward_threshold
         self.eyes_closed_probability_threshold = eyes_closed_probability_threshold
-        # Geometric EAR fallback, used only when no ML probability is available
-        # (eye-quality model off, or no eye crop this frame).
+        # Geometric EAR fallback, used only when the caller passes an EAR
+        # because the eye-quality model is off. With the model on, landmarks
+        # of hidden eyes are guesses too, so no EAR is passed.
         self.eye_closed_threshold = eye_closed_threshold
 
         self._head_tracker = _DebouncedObservation(
@@ -116,10 +122,11 @@ class DriverStateMonitor:
         )
         self._eye_tracker = _DebouncedObservation(
             required_durations={
-                "Drowsy / Eyes Closed": eyes_closed_duration,
-                "Eyes Open": 0.0,
+                EYES_CLOSED: eyes_closed_duration,
+                EYE_STATE_UNKNOWN: eye_unknown_duration,
+                EYES_OPEN: 0.0,
             },
-            default_state="Eyes Open",
+            default_state=EYES_OPEN,
         )
 
         self.face_missing_started_at = None
@@ -141,11 +148,11 @@ class DriverStateMonitor:
         self._head_tracker.reset()
         self._eye_tracker.reset()
 
-    def _eyes_closed(self, eyes_closed_probability, avg_ear):
+    def _eyes_closed(self, eyes_closed_probability, avg_ear) -> bool | None:
         """
         Decides eye-closure from the ML classifier's probability when it's
-        available, falling back to the geometric EAR threshold only when it
-        isn't (model off, or no eye crop this frame).
+        available, falling back to the geometric EAR threshold only when an
+        EAR is passed instead. None means there is no evidence either way.
         """
         if eyes_closed_probability is not None:
             return eyes_closed_probability >= self.eyes_closed_probability_threshold
@@ -153,7 +160,7 @@ class DriverStateMonitor:
         if avg_ear is not None:
             return avg_ear < self.eye_closed_threshold
 
-        return False
+        return None
 
     def is_horizontal_neutral(self, horizontal_deviation) -> bool:
         """True when this frame's sideways reading is within the attentive range."""
@@ -195,11 +202,16 @@ class DriverStateMonitor:
         return "Attentive"
 
     def classify_eye_state(self, eyes_closed_probability=None, avg_ear=None):
-        """Produces the raw eye-state observation for one frame."""
-        if self._eyes_closed(eyes_closed_probability, avg_ear):
-            return "Drowsy / Eyes Closed"
+        """Produces the raw eye-state observation for one frame.
 
-        return "Eyes Open"
+        With no evidence (both eyes hidden, or nothing to read) the state is
+        unknown -- never silently "open" -- and the head monitor carries on alone.
+        """
+        closed = self._eyes_closed(eyes_closed_probability, avg_ear)
+        if closed is None:
+            return EYE_STATE_UNKNOWN
+
+        return EYES_CLOSED if closed else EYES_OPEN
 
     def update(
         self,
@@ -258,8 +270,11 @@ class DriverStateMonitor:
 
     @staticmethod
     def get_state_color(state):
-        if state == "Drowsy / Eyes Closed":
+        if state == EYES_CLOSED:
             return 0, 165, 255
+
+        if state == EYE_STATE_UNKNOWN:
+            return 160, 160, 160
 
         if state.startswith("Checking Mirror"):
             return 255, 200, 0

@@ -67,6 +67,13 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--learning-rate", type=float, default=1e-3)
     parser.add_argument("--fine-tune-learning-rate", type=float, default=1e-4)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--temperature-split",
+        default="cal",
+        help="Split the temperature is fitted on. It must not be the split used for model "
+        "selection (val) or for the conformal quantile (conf_cal); use 'val' only knowingly, "
+        "for legacy train/val/test folders.",
+    )
     parser.add_argument("--workers", type=int, default=0, help="Use 0 on Windows unless multiprocessing is configured.")
     return parser.parse_args()
 
@@ -94,17 +101,20 @@ def build_transforms():
     return train_transform, evaluation_transform
 
 
-def make_loaders(data_directory: Path, batch_size: int, workers: int):
+def make_loaders(data_directory: Path, batch_size: int, workers: int, temperature_split: str):
+    for split in ("train", "val", "test", temperature_split):
+        if not (data_directory / split).is_dir():
+            raise SystemExit(
+                f"Missing split folder: {data_directory / split}. Build subject-level splits with "
+                "prepare_dataset.py --manifest, or pass --temperature-split val for legacy folders."
+            )
+
     train_transform, evaluation_transform = build_transforms()
     train_dataset = EyeQualityDataset(data_directory / "train", transform=train_transform)
-    validation_dataset = EyeQualityDataset(data_directory / "val", transform=evaluation_transform)
-    test_dataset = EyeQualityDataset(data_directory / "test", transform=evaluation_transform)
-
-    loaders = {
-        "train": DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=workers),
-        "val": DataLoader(validation_dataset, batch_size=batch_size, shuffle=False, num_workers=workers),
-        "test": DataLoader(test_dataset, batch_size=batch_size, shuffle=False, num_workers=workers),
-    }
+    loaders = {"train": DataLoader(train_dataset, batch_size=batch_size, shuffle=True, num_workers=workers)}
+    for split in dict.fromkeys(("val", "test", temperature_split)):
+        dataset = EyeQualityDataset(data_directory / split, transform=evaluation_transform)
+        loaders[split] = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=workers)
     return train_dataset, loaders
 
 
@@ -147,7 +157,7 @@ def evaluate(model: EyeQualityNet, loader: DataLoader, criterion: nn.Module, dev
 
 
 def fit_temperature(logits: torch.Tensor, labels: torch.Tensor) -> float:
-    """Fits post-hoc temperature scaling on held-out validation logits."""
+    """Fits post-hoc temperature scaling on held-out calibration logits."""
     log_temperature = torch.zeros(1, requires_grad=True)
     optimizer = torch.optim.LBFGS([log_temperature], lr=0.1, max_iter=50)
     criterion = nn.CrossEntropyLoss()
@@ -170,7 +180,14 @@ def train(arguments: argparse.Namespace) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"[INFO] Training on {device}.")
 
-    train_dataset, loaders = make_loaders(arguments.data, arguments.batch_size, arguments.workers)
+    if arguments.temperature_split in ("train", "test", "conf_cal"):
+        raise SystemExit(f"--temperature-split {arguments.temperature_split} would leak; use cal (or val knowingly).")
+    if arguments.temperature_split == "val":
+        print("[WARNING] Fitting the temperature on val, which also selects the checkpoint; calibration is optimistic.")
+
+    train_dataset, loaders = make_loaders(
+        arguments.data, arguments.batch_size, arguments.workers, arguments.temperature_split
+    )
     model = EyeQualityNet().to(device)
     weights = class_weights(train_dataset, device)
     criterion = nn.CrossEntropyLoss(weight=weights)
@@ -211,11 +228,17 @@ def train(arguments: argparse.Namespace) -> None:
 
     model.load_state_dict(torch.load(checkpoint_path, map_location=device, weights_only=True))
     test_loss, test_accuracy, _, _ = evaluate(model, loaders["test"], criterion, device)
-    _, validation_accuracy, validation_logits, validation_labels = evaluate(model, loaders["val"], criterion, device)
-    temperature = fit_temperature(validation_logits, validation_labels)
+    _, validation_accuracy, _, _ = evaluate(model, loaders["val"], criterion, device)
+    _, _, calibration_logits, calibration_labels = evaluate(
+        model, loaders[arguments.temperature_split], criterion, device
+    )
+    temperature = fit_temperature(calibration_logits, calibration_labels)
 
     print(f"[RESULT] test_loss={test_loss:.4f} test_accuracy={test_accuracy:.3f}")
-    print(f"[RESULT] validation_accuracy={validation_accuracy:.3f} temperature={temperature:.3f}")
+    print(
+        f"[RESULT] validation_accuracy={validation_accuracy:.3f} temperature={temperature:.3f} "
+        f"(fitted on {arguments.temperature_split}, n={len(calibration_labels)})"
+    )
 
     model.eval().cpu()
     onnx_path = arguments.output / "eye_quality.onnx"
@@ -234,6 +257,9 @@ def train(arguments: argparse.Namespace) -> None:
         json.dumps(
             {
                 "temperature": temperature,
+                "temperature_split": arguments.temperature_split,
+                "temperature_n": int(len(calibration_labels)),
+                "seed": arguments.seed,
                 "class_names": CLASS_NAMES,
                 "input_shape": ["N", 3, INPUT_HEIGHT, INPUT_WIDTH],
                 "input_description": "RGB pixels scaled to 0-1; ImageNet normalization is embedded in ONNX.",

@@ -108,6 +108,8 @@ def overlay_eye_thumbnail(
 
         if fused_estimate is not None and fused_estimate.inferred_from_other_eye:
             lines.append(f"inferred open {fused_estimate.open_probability:.0%} (from other eye)")
+        elif fused_estimate is None:
+            lines.append("state unknown (both eyes hidden)")
 
     # Show the model's complete decision, not only the usable probability,
     # using a translucent label band so the eye image stays visible underneath.
@@ -320,7 +322,10 @@ def process_driver_frame(frame):
             horizontal_deviation=horizontal_deviation,
             vertical_deviation=vertical_deviation,
             eyes_closed_probability=closed_probability,
-            avg_ear=avg_ear,
+            # EAR is a fallback only when the classifier is off: with it on, a
+            # missing probability means the eyes are hidden, and the landmarks
+            # of a hidden eye are guesses too.
+            avg_ear=None if eye_quality_model.is_available else avg_ear,
             spherical_attention=spherical_attention,
         )
 
@@ -388,9 +393,12 @@ def process_driver_frame(frame):
         )
 
         # Display debug values to see the normalization in real time
-        closed_probability_text = (
-            f"{closed_probability:.0%}" if closed_probability is not None else "n/a (EAR fallback)"
-        )
+        if closed_probability is not None:
+            closed_probability_text = f"{closed_probability:.0%}"
+        elif eye_quality_model.is_available:
+            closed_probability_text = "n/a (eyes hidden)"
+        else:
+            closed_probability_text = "n/a (EAR fallback)"
         cv2.putText(
             frame,
             (
