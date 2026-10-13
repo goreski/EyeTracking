@@ -57,6 +57,7 @@ class Segment:
     margin_s: float = 0.5
     beep: str | None = None        # "go" (high) or "back" (low) tone at the start
     sunglasses_on: bool = False
+    occluder: str | None = None    # "hand" or "phone" in the one-eye-covered block
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -96,25 +97,34 @@ def _zone_block(rng: random.Random, repetitions: int, sunglasses: bool = False) 
     return out
 
 
+# Alternating occluders, so the "occluded" class is not just one hand.
+OCCLUDERS = ("hand", "phone", "hand")
+COVER_CUES = {
+    "hand": ("Cover your {side} eye with your {side} hand. Keep both eyes open.", "Lower your hand and look at the road."),
+    "phone": ("Hold your phone in front of your {side} eye. Keep both eyes open.", "Put the phone back in your lap and look at the road."),
+}
+
+
 def _unilateral_occlusion_block(side: str, repetitions: int) -> list[Segment]:
-    """Cover one eye with the hand; both eyes open, then both closed under the hand."""
+    """Cover one eye (hand or phone); both eyes open, then both closed behind the cover."""
     covered_open = _eyes(OCCLUDED, VISIBLE_OPEN, OPEN, OPEN) if side == "left" else _eyes(VISIBLE_OPEN, OCCLUDED, OPEN, OPEN)
     covered_closed = (_eyes(OCCLUDED, VISIBLE_CLOSED, CLOSED, CLOSED) if side == "left"
                       else _eyes(VISIBLE_CLOSED, OCCLUDED, CLOSED, CLOSED))
     out = []
-    for _ in range(repetitions):
-        out.append(Segment(f"cover_{side}_open", f"Cover your {side} eye with your {side} hand. Keep both eyes open.",
-                           8.0, margin_s=5.0, **covered_open))
+    for repetition in range(repetitions):
+        occluder = OCCLUDERS[repetition % len(OCCLUDERS)]
+        cover, uncover = (cue.format(side=side) for cue in COVER_CUES[occluder])
+        out.append(Segment(f"cover_{side}_open", cover, 8.0, margin_s=5.0, occluder=occluder, **covered_open))
         out.append(Segment("closure_announce", "Keep covering. Close both eyes at the high tone.", 3.0,
-                           margin_s=0.0, **covered_open))
-        out.append(Segment(f"cover_{side}_closed", "", 2.5, beep="go", margin_s=0.3, **covered_closed))
-        out.append(Segment(f"cover_{side}_open", "", 3.0, beep="back", margin_s=0.5, **covered_open))
-        out.append(Segment("uncover", "Lower your hand and look at the road.", 5.0, margin_s=3.5))
+                           margin_s=0.0, occluder=occluder, **covered_open))
+        out.append(Segment(f"cover_{side}_closed", "", 2.5, beep="go", margin_s=0.3, occluder=occluder, **covered_closed))
+        out.append(Segment(f"cover_{side}_open", "", 3.0, beep="back", margin_s=0.5, occluder=occluder, **covered_open))
+        out.append(Segment("uncover", uncover, 5.0, margin_s=3.5))
     return out
 
 
 def build_session(seed: int, quick: bool = False) -> list[Segment]:
-    """The full protocol (about 15 minutes), or a ~3-minute version for a dry run."""
+    """The full protocol (about 11 minutes plus two pauses), or a ~5-minute version for a dry run."""
     rng = random.Random(seed)
     reps = 1 if quick else 3
     segments = [
