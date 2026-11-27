@@ -32,9 +32,11 @@ import time
 import wave
 
 import cv2
+from dotenv import load_dotenv
 import numpy as np
 
 SRC = Path(__file__).resolve().parents[1]
+load_dotenv(SRC.parent / ".env")  # USE_BASLER_CAMERA, BASLER_EXPOSURE_US, BASLER_GAIN
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
@@ -268,6 +270,20 @@ class Recorder:
         self.frames_file.close()
 
 
+def _camera_settings(capture) -> dict:
+    """Exposure, gain and frame rate as the camera reports them, for session.json."""
+    camera = getattr(capture, "camera", None)
+    if camera is None:
+        return {}
+    settings = {}
+    for name in ("ExposureAuto", "ExposureTime", "GainAuto", "Gain", "ResultingFrameRate"):
+        try:
+            settings[name] = getattr(camera, name).GetValue()
+        except Exception:  # node missing on this model
+            pass
+    return settings
+
+
 def _is_gray(frame: np.ndarray) -> bool:
     return frame.ndim == 3 and np.array_equal(frame[..., 0], frame[..., 1]) and np.array_equal(frame[..., 1], frame[..., 2])
 
@@ -389,6 +405,7 @@ def record(arguments: argparse.Namespace) -> Path:
             "frame_size": list(recorder.size),
             "stored_mirrored": False,
             "camera": "basler" if type(capture).__name__ == "BaslerCameraCapture" else f"opencv:{arguments.camera}",
+            "camera_settings": _camera_settings(capture),
             "glasses": arguments.glasses,
             "lighting": arguments.lighting,
             "setup": arguments.setup,

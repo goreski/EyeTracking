@@ -69,7 +69,8 @@ def open_capture(camera_index):
     if os.getenv("USE_BASLER_CAMERA", "").lower() in ("1", "true", "yes"):
         exposure_us = _parse_auto_float(os.getenv("BASLER_EXPOSURE_US", "20000"))
         gain = _parse_auto_float(os.getenv("BASLER_GAIN", "0"))
-        print(f"[INFO] Opening Basler camera (exposure={exposure_us or 'auto'}us, gain={gain or 'auto'}dB).")
+        print(f"[INFO] Opening Basler camera (exposure={'auto' if exposure_us is None else exposure_us}us, "
+              f"gain={'auto' if gain is None else gain}dB).")
         return BaslerCameraCapture(exposure_us=exposure_us, gain=gain)
 
     cap = cv2.VideoCapture(camera_index)
