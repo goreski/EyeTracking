@@ -10,7 +10,7 @@ video is stored unmirrored, exactly as the camera delivers it; extraction mirror
 it the same way the live system does.
 
 Writes data/sessions/<subject>/<session>/:
-    video.avi        MJPG (or video.mkv, FFV1 lossless, with --lossless)
+    video_000.avi    MJPG, split into parts below 1.5 GB (or video_000.mkv, FFV1, with --lossless)
     frames.csv       frame_index, t_s (seconds since start, taken when the frame arrived), segment_index
     segments.json    the resolved protocol with each segment's actual start/end time
     session.json     participant and recording metadata
@@ -239,30 +239,48 @@ def render(frame: np.ndarray, segment: Segment, index: int, count: int, remainin
 
 # ------------------------------------------------------------------ main
 
+PART_BYTES = 1_500_000_000  # OpenCV's AVI writer cannot close a file of several GB
+
+
 class Recorder:
+    """Writes the video as consecutive parts (video_000.avi, video_001.avi, ...), each
+    below PART_BYTES, and the frame log, flushed every 30 frames so a crash loses little."""
+
     def __init__(self, directory: Path, first_frame: np.ndarray, lossless: bool, gray: bool):
         height, width = first_frame.shape[:2]
+        self.directory = directory
         self.gray = gray
-        if lossless:
-            self.video_path = directory / "video.mkv"
-            self.writer = cv2.VideoWriter(str(self.video_path), cv2.VideoWriter_fourcc(*"FFV1"), 30.0,
-                                          (width, height), not gray)
-        else:
-            self.video_path = directory / "video.avi"
-            self.writer = cv2.VideoWriter(str(self.video_path), cv2.CAP_OPENCV_MJPEG, cv2.VideoWriter_fourcc(*"MJPG"),
-                                          30.0, (width, height), True)
-            self.writer.set(cv2.VIDEOWRITER_PROP_QUALITY, 95)
-        if not self.writer.isOpened():
-            raise RuntimeError(f"Could not open a video writer for {self.video_path}")
+        self.lossless = lossless
+        self.size = (width, height)
+        self.parts: list[str] = []
+        self.writer = None
+        self._open_part()
         self.frames_file = (directory / "frames.csv").open("w", newline="", encoding="utf-8")
         self.frames = csv.writer(self.frames_file)
         self.frames.writerow(("frame_index", "t_s", "segment_index"))
         self.count = 0
-        self.size = (width, height)
-        self.lossless = lossless
         self.quality_fallbacks = 0
 
+    def _open_part(self) -> None:
+        if self.writer is not None:
+            self.writer.release()
+        path = self.directory / f"video_{len(self.parts):03d}.{'mkv' if self.lossless else 'avi'}"
+        if self.lossless:
+            self.writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"FFV1"), 30.0, self.size, not self.gray)
+        else:
+            self.writer = cv2.VideoWriter(str(path), cv2.CAP_OPENCV_MJPEG, cv2.VideoWriter_fourcc(*"MJPG"),
+                                          30.0, self.size, True)
+            self.writer.set(cv2.VIDEOWRITER_PROP_QUALITY, 95)
+        if not self.writer.isOpened():
+            raise RuntimeError(f"Could not open a video writer for {path}")
+        self.video_path = path
+        self.parts.append(path.name)
+
     def write(self, frame: np.ndarray, t_s: float, segment_index: int) -> None:
+        if self.count and self.count % 30 == 0:
+            self.frames_file.flush()
+            if self.video_path.stat().st_size > PART_BYTES:
+                self._open_part()
         if self.lossless:
             self.writer.write(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if self.gray else frame)
         else:
@@ -398,7 +416,8 @@ def record(arguments: argparse.Namespace) -> Path:
             resolved.append({**current.to_dict(), "index": len(resolved), "start_s": resolved[-1]["end_s"] if resolved else 0.0,
                              "end_s": round(end_t, 4), "speech_s": None, "cue_id": cue_id(current.cue) if current.cue else None,
                              "incomplete": True})
-        recorder.close()
+        recorder.frames_file.flush()
+        camera_settings = _camera_settings(capture)
         capture.release()
         cv2.destroyAllWindows()
 
@@ -414,13 +433,13 @@ def record(arguments: argparse.Namespace) -> Path:
             "frames": recorder.count,
             "mean_fps": round(recorder.count / end_t, 2) if end_t > 0 else None,
             "aborted": aborted,
-            "video": recorder.video_path.name,
+            "video": recorder.parts,
             "video_gray": recorder.gray,
             "jpeg_quality_fallbacks": recorder.quality_fallbacks,
             "frame_size": list(recorder.size),
             "stored_mirrored": False,
             "camera": "basler" if type(capture).__name__ == "BaslerCameraCapture" else f"opencv:{arguments.camera}",
-            "camera_settings": _camera_settings(capture),
+            "camera_settings": camera_settings,
             "glasses": arguments.glasses,
             "lighting": arguments.lighting,
             "setup": arguments.setup,
@@ -430,6 +449,7 @@ def record(arguments: argparse.Namespace) -> Path:
             "provenance": collect_provenance(ROOT, seed=seed),
         }
         (directory / "session.json").write_text(json.dumps(session, indent=2), encoding="utf-8")
+        recorder.close()  # last, so a failure here cannot lose the metadata
         print(f"[SUCCESS] {recorder.count} frames in {end_t / 60:.1f} min -> {directory}")
     return directory
 

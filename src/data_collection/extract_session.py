@@ -36,6 +36,7 @@ if str(SRC) not in sys.path:
 
 from detector import LEFT_EYE_INDICES, RIGHT_EYE_INDICES, calculate_ear
 from pipeline import DriverMonitoringPipeline
+from data_collection.session_video import SessionVideo
 
 # Same six-point EAR sets as metrics.extract_raw_features, per mesh eye.
 MESH_LEFT_EAR = [386, 387, 374, 373, 362, 263]
@@ -93,9 +94,7 @@ def extract(session: Path, patch_stride: int = 1, overwrite: bool = False) -> Pa
         shutil.rmtree(out)
     (out / "patches").mkdir(parents=True)
 
-    capture = cv2.VideoCapture(str(session / meta["video"]))
-    if not capture.isOpened():
-        raise SystemExit(f"Could not open {session / meta['video']}")
+    capture = SessionVideo(session, meta)
 
     pipeline = DriverMonitoringPipeline(eye_model=None)
     rows, patches, all_landmarks = [], [], []
