@@ -11,7 +11,10 @@ Shows the live (mirrored) image with the face mesh and, measured on the face:
                       focus ring until it peaks (the number depends on the person)
     camera fps        frame rate the camera delivers at this exposure (the recorder gets this),
                       30 or more; the preview itself runs slower and is information only
-Keys:  W/S exposure +/-10 %   E/D gain +/-1 dB   Q quit (prints the .env lines)
+Keys:  W/S exposure +/-10 %   E/D gain +/-1 dB
+       Q save to .env and quit   Esc quit without saving
+Starts from the exposure and gain already in .env. Q writes USE_BASLER_CAMERA,
+BASLER_EXPOSURE_US and BASLER_GAIN into .env and leaves its other lines as they are.
 Exposure caps the frame rate: at 20 ms the camera cannot exceed 50 fps; keep the
 reported fps at 30 or more.
 """
@@ -33,6 +36,7 @@ from capture import BaslerCameraCapture
 from detector import LEFT_EYE_INDICES, RIGHT_EYE_INDICES, DriverFaceDetector
 
 WINDOW = "Camera setup"
+ENV_FILE = SRC.parent / ".env"
 
 
 def _face_box(landmarks, width, height, indices=None):
@@ -42,8 +46,40 @@ def _face_box(landmarks, width, height, indices=None):
     return x0, y0, min(x1, width), min(y1, height)
 
 
+def _read_env(path: Path) -> dict[str, str]:
+    values = {}
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                key, value = line.split("=", 1)
+                values[key.strip()] = value.strip()
+    return values
+
+
+def _number(value: str | None, default: float) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):  # missing or "auto"
+        return default
+
+
+def write_env(path: Path, updates: dict[str, str]) -> None:
+    """Set these keys in .env, replacing their old lines in place; keep every other line."""
+    lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    pending = dict(updates)
+    for i, line in enumerate(lines):
+        key = line.split("=", 1)[0].strip()
+        if "=" in line and not line.lstrip().startswith("#") and key in pending:
+            lines[i] = f"{key}={pending.pop(key)}"
+    lines += [f"{key}={value}" for key, value in pending.items()]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def main() -> None:
-    exposure_us, gain_db = 8000.0, 0.0
+    env = _read_env(ENV_FILE)
+    exposure_us = _number(env.get("BASLER_EXPOSURE_US"), 8000.0)
+    gain_db = _number(env.get("BASLER_GAIN"), 0.0)
+    save = False
     try:
         camera = BaslerCameraCapture(exposure_us=exposure_us, gain=gain_db)
     except Exception as error:  # pypylon raises its own types when no camera is attached
@@ -113,14 +149,17 @@ def main() -> None:
                 cv2.polylines(frame, [cv2.convexHull(points)], True, GREEN if good else YELLOW, 2)
             else:
                 lines.append(("no face found", RED))
-            lines.append(("W/S exposure   E/D gain   Q quit", (255, 255, 255)))
+            lines.append(("W/S exposure   E/D gain   Q save and quit   Esc quit without saving", (255, 255, 255)))
             for row, (line, colour) in enumerate(lines):
                 cv2.putText(frame, line, (20, 40 + row * 38), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 5, cv2.LINE_AA)
                 cv2.putText(frame, line, (20, 40 + row * 38), cv2.FONT_HERSHEY_SIMPLEX, 1.0, colour, 2, cv2.LINE_AA)
             cv2.imshow(WINDOW, frame)
 
             key = cv2.waitKey(1) & 0xFF
-            if key in (ord("q"), 27):
+            if key == ord("q"):
+                save = True
+                break
+            if key == 27:
                 break
             if key in (ord("w"), ord("s")):
                 exposure_us = float(np.clip(exposure_us * (1.1 if key == ord("w") else 1 / 1.1), 100, 30000))
@@ -128,13 +167,21 @@ def main() -> None:
             if key in (ord("e"), ord("d")):
                 gain_db = float(np.clip(gain_db + (1 if key == ord("e") else -1), 0, 24))
                 camera.camera.Gain.SetValue(gain_db)
+        # What the camera actually applied (it rounds to its own step size).
+        exposure_us = float(camera.camera.ExposureTime.GetValue())
+        gain_db = float(camera.camera.Gain.GetValue())
     finally:
         camera.release()
         cv2.destroyAllWindows()
-    print("\nPut these lines in .env (fixed for every participant):")
-    print("USE_BASLER_CAMERA=1")
-    print(f"BASLER_EXPOSURE_US={exposure_us:.0f}")
-    print(f"BASLER_GAIN={gain_db:.0f}")
+    updates = {"USE_BASLER_CAMERA": "1", "BASLER_EXPOSURE_US": f"{exposure_us:.0f}", "BASLER_GAIN": f"{gain_db:.0f}"}
+    if not save:
+        print("\nNot saved (Esc). .env is unchanged.")
+        return
+    old = {key: env.get(key, "-") for key in updates}
+    write_env(ENV_FILE, updates)
+    print(f"\nSaved to {ENV_FILE}:")
+    for key, value in updates.items():
+        print(f"  {key}={value}" + (f"   (was {old[key]})" if old[key] != value else ""))
 
 
 if __name__ == "__main__":

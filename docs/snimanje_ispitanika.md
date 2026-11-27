@@ -29,8 +29,9 @@ u naredbu, naziv datoteke ni u bilješke.
    - Tipkama **W/S** (ekspozicija) i **E/D** (pojačanje) dovedite tekst do zelene
      boje.
    - Pritisnite **Q**.
-   - Ispisane vrijednosti upišite u `.env`. Trenutno je `BASLER_EXPOSURE_US=14172`,
-     `BASLER_GAIN=0`.
+   - Alat kreće od vrijednosti koje su već u `.env`.
+   - **Q** sprema ekspoziciju i pojačanje u `.env` i izlazi.
+   - **Esc** izlazi bez spremanja.
 5. **Prvi dan u autu** napravite probu na sebi:
    ```powershell
    .\scripts\snimi.ps1 S00 -Proba
