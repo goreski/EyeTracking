@@ -9,7 +9,8 @@ Shows the live (mirrored) image with the face mesh and, measured on the face:
                       clipped pixels are painted red in the preview
     eye sharpness     variance of the Laplacian on the eye region; turn the lens
                       focus ring until it peaks (the number depends on the person)
-    fps               frames per second actually delivered
+    camera fps        frame rate the camera delivers at this exposure (the recorder gets this),
+                      30 or more; the preview itself runs slower and is information only
 Keys:  W/S exposure +/-10 %   E/D gain +/-1 dB   Q quit (prints the .env lines)
 Exposure caps the frame rate: at 20 ms the camera cannot exceed 50 fps; keep the
 reported fps at 30 or more.
@@ -66,10 +67,16 @@ def main() -> None:
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             height, width = gray.shape
             results = detector.find_face_landmarks(frame)
-            lines = [f"exposure {exposure_us / 1000:.1f} ms   gain {gain_db:.0f} dB   {fps:4.1f} fps   {width}x{height}"]
-            colour = (0, 0, 255)
+            # The camera's own frame rate at this exposure, which is what the recorder gets.
+            # The loop rate here is lower because of the face mesh on full-resolution frames.
+            camera_fps = float(camera.camera.ResultingFrameRate.GetValue())
+            GREEN, YELLOW, RED = (0, 200, 0), (0, 200, 255), (0, 0, 255)
+            lines = [(f"exposure {exposure_us / 1000:.1f} ms   gain {gain_db:.0f} dB   {width}x{height}   "
+                      f"preview {fps:4.1f} fps (information only)", (255, 255, 255))]
+            lines.append((f"[{'OK' if camera_fps >= 30 else '--'}] camera fps {camera_fps:5.1f}  (30 or more)",
+                          GREEN if camera_fps >= 30 else YELLOW))
             clipped = gray >= 255
-            frame[clipped] = (0, 0, 255)  # clipped pixels in red, so you can see where they are
+            frame[clipped] = RED  # clipped pixels in red, so you can see where they are
             if results.multi_face_landmarks:
                 landmarks = results.multi_face_landmarks[0].landmark
                 x0, y0, x1, y1 = _face_box(landmarks, width, height)
@@ -92,16 +99,22 @@ def main() -> None:
                 sharpness = float(cv2.Laplacian(eye_region, cv2.CV_64F).var()) if eye_region.size else 0.0
                 # The eyes must not clip (the corneal glint of the LEDs is a few pixels, well
                 # under 1 %). Highlights on the forehead or nose are harmless up to a few percent.
-                good = 100 <= brightness <= 170 and eye_saturated < 0.01 and face_saturated < 0.05 and fps >= 30
-                colour = (0, 200, 0) if good else (0, 200, 255)
-                lines.append(f"face brightness {brightness:5.1f} (100-170)   eyes clipped {eye_saturated:5.1%} (<1%)"
-                             f"   face clipped {face_saturated:5.1%} (<5%)")
-                lines.append(f"eye sharpness {sharpness:7.1f}  (turn focus ring to the maximum)   face {x1 - x0}px wide")
-                cv2.polylines(frame, [cv2.convexHull(points)], True, colour, 2)
+                checks = [
+                    (100 <= brightness <= 170, f"face brightness {brightness:5.1f}  (100-170; lower with S, raise with W)"),
+                    (eye_saturated < 0.01, f"eyes clipped {eye_saturated:5.1%}  (under 1%; red pixels near the eyes)"),
+                    (face_saturated < 0.05, f"face clipped {face_saturated:5.1%}  (under 5%)"),
+                ]
+                for passed, text in checks:
+                    lines.append((f"[{'OK' if passed else '--'}] {text}", GREEN if passed else YELLOW))
+                lines.append((f"eye sharpness {sharpness:7.1f}  (turn the focus ring to the maximum)   "
+                              f"face {x1 - x0}px wide", (255, 255, 255)))
+                good = camera_fps >= 30 and all(passed for passed, _ in checks)
+                lines.append(("ALL OK - press Q" if good else "not yet: fix the lines marked --", GREEN if good else YELLOW))
+                cv2.polylines(frame, [cv2.convexHull(points)], True, GREEN if good else YELLOW, 2)
             else:
-                lines.append("no face found")
-            lines.append("W/S exposure   E/D gain   Q quit")
-            for row, line in enumerate(lines):
+                lines.append(("no face found", RED))
+            lines.append(("W/S exposure   E/D gain   Q quit", (255, 255, 255)))
+            for row, (line, colour) in enumerate(lines):
                 cv2.putText(frame, line, (20, 40 + row * 38), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 5, cv2.LINE_AA)
                 cv2.putText(frame, line, (20, 40 + row * 38), cv2.FONT_HERSHEY_SIMPLEX, 1.0, colour, 2, cv2.LINE_AA)
             cv2.imshow(WINDOW, frame)
