@@ -72,9 +72,23 @@ u naredbu, naziv datoteke ni u bilješke.
 
 13. Pokrenite snimanje:
     ```powershell
-    .\scripts\snimi.ps1 S01                  # bez naočala
-    .\scripts\snimi.ps1 S02 -Naocale clear   # s dioptrijskim naočalama
+    .\scripts\snimi.ps1 S01 -Sesija 1                  # bez naočala
+    .\scripts\snimi.ps1 S02 -Sesija 1 -Naocale clear   # s dioptrijskim naočalama
     ```
+    **Sesiju uvijek upišite.** Šifra označava vozača, a sesija postav. Isti
+    vozač snimljen s drugog položaja kamere ili rasvjete zadržava svoju šifru i
+    dobiva sljedeću sesiju. Novi položaj upišite u `-Postav`:
+    ```powershell
+    .\scripts\snimi.ps1 S01 -Sesija 2 -Postav "parkirani auto, Fakultet informatike, ploca s instrumentima, 70 cm"
+    ```
+    | Sesija | Postav |
+    |---|---|
+    | 1 | stup upravljača (glavni postav, svi sudionici) |
+    | 2 | drugi položaj kamere ili rasvjete |
+    | 1b, 2b | ponovljeno snimanje istog postava nakon prekida |
+
+    Nakon premještanja kamere ponovno pokrenite `camera_setup.py` (korak 4).
+    Rasvjeta mora ostati najmanje 60 cm od lica.
     Skripta odbija snimati ako:
     - šifra nije oblika S01;
     - snimka s tom šifrom već postoji;
@@ -90,7 +104,9 @@ u naredbu, naziv datoteke ni u bilješke.
 17. **Prekid** radite samo ako je nešto ozbiljno, npr. kamera se pomakne ili
     sudionik traži prekid.
     - Pritisnite **Q dvaput**. Snimljeno do tada se čuva.
-    - Kasnije snimite ponovno: `.\scripts\snimi.ps1 S01 -Sesija 2`.
+    - Kasnije snimite ponovno s istim brojem i slovom:
+      `.\scripts\snimi.ps1 S01 -Sesija 1b`. Broj uvijek označava postav, a
+      slovo ponovljeno snimanje.
 18. Na kraju skripta ispisuje `[SUCCESS] … frames in … min`. Trajanje treba biti
     oko **11 min**.
 19. Zahvalite sudioniku i pitajte je li neka uputa bila nejasna. Zatim
@@ -101,7 +117,7 @@ u naredbu, naziv datoteke ni u bilješke.
 20. Obradite snimku. To traje 15–25 min i opterećuje procesor, pa ne obrađujte
     dok netko snima. Najbolje je u pauzi ili na kraju dana.
     ```powershell
-    .\scripts\obradi.ps1 S01
+    .\scripts\obradi.ps1 S01 -Sesija 1
     ```
     Skripta izdvaja lice i oči, pokreće provjeru kvalitete (PASS/WARN/FAIL) i
     otvara pregledni list uzoraka.
@@ -122,7 +138,7 @@ u naredbu, naziv datoteke ni u bilješke.
 
 | Provjera | Što znači | Što učiniti |
 |---|---|---|
-| recording | snimanje prekinuto ili proba | ako nedostaje puno, snimite ponovno s `-Sesija 2` |
+| recording | snimanje prekinuto ili proba | ako nedostaje puno, snimite ponovno s `-Sesija 1b` (2b za drugi postav) |
 | frame rate | manje od 25 fps ili ispuštene slike | računalo na struju, zatvoriti programe, ne obrađivati za vrijeme snimanja |
 | face | lice pronađeno u manje od 95 % slika | kut ili udaljenost kamere; snimite ponovno |
 | eye mapping | lijevo i desno oko se zamjenjuju | rijetko; javite |
