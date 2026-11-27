@@ -13,38 +13,56 @@ RIGHT_EYE_INDICES = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173,
                       157, 158, 159, 160, 161, 246]
 
 
-def crop_eye_region(frame, landmarks, eye_indices, padding=8):
+EYE_CROP_MARGIN = 0.25  # extra width on each side, as a fraction of the eye width
+EYE_CROP_ASPECT = 2.0   # width : height, the same as the classifier input (64 x 32)
+
+
+def crop_eye_region(frame, landmarks, eye_indices, margin=EYE_CROP_MARGIN, aspect=EYE_CROP_ASPECT):
     """
-    Crops the eye bounding box (plus padding) out of the frame.
+    Crops a fixed-aspect (2:1) window centred on the eye.
+
+    The window is (1 + 2 * margin) times the corner-to-corner eye width and half
+    as high, centred on the midpoint of the two eye corners. Its size therefore
+    follows the eye's width, which does not change when the eye closes, and not
+    the lid opening: an open and a closed eye of the same person give crops of
+    the same size, and the crop does not depend on the camera resolution or the
+    distance to the face. The classifier's resize to 64 x 32 keeps the aspect.
+    Parts of the window outside the frame are filled with black.
 
     `landmarks` are MediaPipe's normalized (0-1) landmark objects, not the
     [x, y, z] lists produced by extract_raw_features.
 
     Returns (crop, local_points) where local_points are the eye-contour
     pixel coordinates translated into the crop's own coordinate space, or
-    (None, None) if the box is degenerate.
+    (None, None) if the eye is degenerate.
     """
     h, w = frame.shape[:2]
     points = np.array(
         [(landmarks[i].x * w, landmarks[i].y * h) for i in eye_indices],
-        dtype=np.int32,
+        dtype=np.float64,
     )
 
-    x_min, y_min = points.min(axis=0)
-    x_max, y_max = points.max(axis=0)
-
-    x_min = max(int(x_min) - padding, 0)
-    y_min = max(int(y_min) - padding, 0)
-    x_max = min(int(x_max) + padding, w)
-    y_max = min(int(y_max) + padding, h)
-
-    # Degenerate box (e.g. landmarks collapsed) yields an empty crop.
-    if x_max <= x_min or y_max <= y_min:
+    # The corners are the leftmost and rightmost contour points; their midpoint
+    # stays put when the lids close, unlike the centre of the contour's box.
+    inner, outer = points[points[:, 0].argmin()], points[points[:, 0].argmax()]
+    eye_width = float(np.hypot(*(outer - inner)))
+    if not np.isfinite(eye_width) or eye_width < 2:
         return None, None
+    centre = (inner + outer) / 2
+
+    crop_w = max(2, int(round(eye_width * (1 + 2 * margin) / aspect)) * int(aspect))
+    crop_h = int(round(crop_w / aspect))
+    x0 = int(round(centre[0] - crop_w / 2))
+    y0 = int(round(centre[1] - crop_h / 2))
 
     # Copy so later drawing on `frame` (e.g. the mesh overlay) can't leak into the crop.
-    crop = frame[y_min:y_max, x_min:x_max].copy()
-    local_points = points - np.array([x_min, y_min])
+    crop = np.zeros((crop_h, crop_w) + frame.shape[2:], dtype=frame.dtype)
+    fx0, fy0 = max(x0, 0), max(y0, 0)
+    fx1, fy1 = min(x0 + crop_w, w), min(y0 + crop_h, h)
+    if fx1 <= fx0 or fy1 <= fy0:
+        return None, None
+    crop[fy0 - y0:fy1 - y0, fx0 - x0:fx1 - x0] = frame[fy0:fy1, fx0:fx1]
+    local_points = np.round(points - np.array([x0, y0])).astype(np.int32)
 
     return crop, local_points
 

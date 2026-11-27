@@ -34,7 +34,8 @@ SRC = Path(__file__).resolve().parents[1]
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from detector import LEFT_EYE_INDICES, RIGHT_EYE_INDICES, calculate_ear
+from detector import EYE_CROP_ASPECT, EYE_CROP_MARGIN, LEFT_EYE_INDICES, RIGHT_EYE_INDICES, calculate_ear
+from evaluation.provenance import collect_provenance
 from pipeline import DriverMonitoringPipeline
 from data_collection.session_video import SessionVideo
 
@@ -168,6 +169,12 @@ def extract(session: Path, patch_stride: int = 1, overwrite: bool = False) -> Pa
     np.save(out / "landmarks.npy", np.stack(all_landmarks) if all_landmarks else np.zeros((0, 478, 3), np.float32))
     _write_csv(out / "frames.csv", rows)
     _write_csv(out / "patches.csv", patches)
+    (out / "extraction.json").write_text(json.dumps({
+        "eye_crop": {"method": "fixed aspect, centred on the eye corners", "aspect": EYE_CROP_ASPECT,
+                     "margin_per_side": EYE_CROP_MARGIN, "stored_at": "full camera resolution"},
+        "patch_stride": patch_stride,
+        "provenance": collect_provenance(SRC.parent, seed=0),
+    }, indent=2), encoding="utf-8")
     found = sum(r["face_found"] for r in rows)
     print(f"[SUCCESS] {len(rows)} frames ({found} with a face), {len(patches)} eye crops -> {out}")
     return out

@@ -34,7 +34,7 @@ REQUIRED_CALIBRATION_FRAMES = pipeline.config.calibration_frames
 
 # Eye thumbnail overlay configuration (top-right corner of the stream)
 EYE_THUMB_WIDTH = 180
-EYE_THUMB_HEIGHT = 135
+EYE_THUMB_HEIGHT = 90  # 2:1, like the eye crops
 EYE_THUMB_MARGIN = 10
 SHOW_EYE_LANDMARKS = False  # Toggle to draw eye-contour landmarks in the thumbnails
 
