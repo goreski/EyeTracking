@@ -3,8 +3,10 @@
     python src\\data_collection\\camera_setup.py
 
 Shows the live (mirrored) image with the face mesh and, measured on the face:
-    face brightness   mean grey level of the face, aim for about 110-160
-    saturated         share of face pixels at 255, aim for under 1 %
+    face brightness   mean grey level inside the face outline, aim for about 100-170
+    eyes clipped      share of pixels at 255 around the eyes, under 1 % (the LED glint is tiny)
+    face clipped      share inside the face outline, under 5 % (forehead or nose highlights are harmless)
+                      clipped pixels are painted red in the preview
     eye sharpness     variance of the Laplacian on the eye region; turn the lens
                       focus ring until it peaks (the number depends on the person)
     fps               frames per second actually delivered
@@ -66,21 +68,36 @@ def main() -> None:
             results = detector.find_face_landmarks(frame)
             lines = [f"exposure {exposure_us / 1000:.1f} ms   gain {gain_db:.0f} dB   {fps:4.1f} fps   {width}x{height}"]
             colour = (0, 0, 255)
+            clipped = gray >= 255
+            frame[clipped] = (0, 0, 255)  # clipped pixels in red, so you can see where they are
             if results.multi_face_landmarks:
                 landmarks = results.multi_face_landmarks[0].landmark
                 x0, y0, x1, y1 = _face_box(landmarks, width, height)
-                face = gray[y0:y1, x0:x1]
+                # Face outline (convex hull of the mesh), not its bounding box: the box corners
+                # hold background such as a window, which says nothing about the face.
+                points = np.array([(p.x * width, p.y * height) for p in landmarks], dtype=np.int32)
+                face_mask = np.zeros_like(gray, dtype=np.uint8)
+                cv2.fillConvexPoly(face_mask, cv2.convexHull(points), 1)
+                face_mask = face_mask.astype(bool)
+                eye_mask = np.zeros_like(face_mask)
+                for indices in (LEFT_EYE_INDICES, RIGHT_EYE_INDICES):
+                    ex0, ey0, ex1, ey1 = _face_box(landmarks, width, height, set(indices))
+                    eye_mask[max(ey0 - 10, 0):ey1 + 10, max(ex0 - 10, 0):ex1 + 10] = True
+                    cv2.rectangle(frame, (ex0 - 10, ey0 - 10), (ex1 + 10, ey1 + 10), (255, 200, 0), 1)
+                brightness = float(gray[face_mask].mean())
+                face_saturated = float(clipped[face_mask].mean())
+                eye_saturated = float(clipped[eye_mask].mean())
                 ex0, ey0, ex1, ey1 = _face_box(landmarks, width, height, eyes)
                 eye_region = gray[max(ey0 - 10, 0):ey1 + 10, max(ex0 - 10, 0):ex1 + 10]
-                brightness = float(face.mean())
-                saturated = float((face >= 255).mean())
                 sharpness = float(cv2.Laplacian(eye_region, cv2.CV_64F).var()) if eye_region.size else 0.0
-                good = 110 <= brightness <= 160 and saturated < 0.01 and fps >= 30
+                # The eyes must not clip (the corneal glint of the LEDs is a few pixels, well
+                # under 1 %). Highlights on the forehead or nose are harmless up to a few percent.
+                good = 100 <= brightness <= 170 and eye_saturated < 0.01 and face_saturated < 0.05 and fps >= 30
                 colour = (0, 200, 0) if good else (0, 200, 255)
-                lines.append(f"face brightness {brightness:5.1f}  (110-160)   saturated {saturated:5.1%}  (<1%)")
+                lines.append(f"face brightness {brightness:5.1f} (100-170)   eyes clipped {eye_saturated:5.1%} (<1%)"
+                             f"   face clipped {face_saturated:5.1%} (<5%)")
                 lines.append(f"eye sharpness {sharpness:7.1f}  (turn focus ring to the maximum)   face {x1 - x0}px wide")
-                cv2.rectangle(frame, (x0, y0), (x1, y1), colour, 2)
-                cv2.rectangle(frame, (ex0 - 10, ey0 - 10), (ex1 + 10, ey1 + 10), (255, 200, 0), 1)
+                cv2.polylines(frame, [cv2.convexHull(points)], True, colour, 2)
             else:
                 lines.append("no face found")
             lines.append("W/S exposure   E/D gain   Q quit")
