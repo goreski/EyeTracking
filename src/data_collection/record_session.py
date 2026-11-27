@@ -179,12 +179,46 @@ def _wrap(text: str, width_px: int, scale: float, thickness: int) -> list[str]:
     return lines + ([current] if current else [])
 
 
+# Cue text shown on screen, by cue id; filled from <cue-audio-dir>/cues.json (e.g. Croatian).
+DISPLAY_TEXT: dict[str, str] = {}
+TONE_TEXT = {"go": "NOW", "back": "Back to the road"}
+_FONT_PATH = Path("C:/Windows/Fonts/arial.ttf")
+
+
+def _draw_cue(canvas: np.ndarray, text: str) -> np.ndarray:
+    """Large cue text; through Pillow and Arial when available, since OpenCV's
+    built-in fonts cannot draw letters such as č, ć, š, ž or đ."""
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+
+        font = ImageFont.truetype(str(_FONT_PATH), 56)
+    except (ImportError, OSError):
+        for row, line in enumerate(_wrap(text, 1180, 1.6, 3)):
+            cv2.putText(canvas, line, (50, 120 + row * 70), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (255, 255, 255), 3, cv2.LINE_AA)
+        return canvas
+    image = Image.fromarray(canvas)
+    draw = ImageDraw.Draw(image)
+    lines, current = [], ""
+    for word in text.split():
+        candidate = f"{current} {word}".strip()
+        if draw.textlength(candidate, font=font) > 1180 and current:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    for row, line in enumerate(lines + ([current] if current else [])):
+        draw.text((50, 70 + row * 70), line, font=font, fill=(255, 255, 255))
+    return np.asarray(image).copy()
+
+
 def render(frame: np.ndarray, segment: Segment, index: int, count: int, remaining: float | None,
            elapsed: float, frames: int, fps: float, abort_armed: bool) -> np.ndarray:
     canvas = np.zeros((720, 1280, 3), dtype=np.uint8)
-    text = segment.cue or {"go": "NOW", "back": "Back to the road"}.get(segment.beep, "")
-    for row, line in enumerate(_wrap(text, 1180, 1.6, 3)):
-        cv2.putText(canvas, line, (50, 120 + row * 70), cv2.FONT_HERSHEY_SIMPLEX, 1.6, (255, 255, 255), 3, cv2.LINE_AA)
+    if segment.cue:
+        text = DISPLAY_TEXT.get(cue_id(segment.cue), segment.cue)
+    else:
+        text = TONE_TEXT.get(segment.beep, "")
+    canvas = _draw_cue(canvas, text)
 
     status = "Press SPACE to continue" if remaining is None else f"{remaining:4.1f} s"
     cv2.putText(canvas, status, (50, 420), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 255, 255), 2, cv2.LINE_AA)
@@ -262,6 +296,13 @@ def record(arguments: argparse.Namespace) -> Path:
     print(f"[INFO] Protocol {PROTOCOL_NAME}, {len(segments)} segments, ~{total_duration_s(segments) / 60:.1f} min plus pauses.")
     player = CuePlayer(segments, directory / "cues", speech=not arguments.no_speech,
                        voice=arguments.voice, own_audio=arguments.cue_audio_dir)
+    if arguments.cue_audio_dir and (arguments.cue_audio_dir / "cues.json").is_file():
+        DISPLAY_TEXT.update(json.loads((arguments.cue_audio_dir / "cues.json").read_text(encoding="utf-8")))
+        TONE_TEXT.update({"go": "SADA", "back": "Natrag na cestu"})
+        missing = {cue_id(s.cue) for s in segments if s.cue} - set(DISPLAY_TEXT)
+        if missing:
+            raise SystemExit(f"{len(missing)} cues have no recording in {arguments.cue_audio_dir}; "
+                             "run make_cues_hr.py again.")
 
     capture = open_capture(arguments.camera)
     if not capture.isOpened():
