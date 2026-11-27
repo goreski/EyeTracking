@@ -250,7 +250,7 @@ class Recorder:
         else:
             self.video_path = directory / "video.avi"
             self.writer = cv2.VideoWriter(str(self.video_path), cv2.CAP_OPENCV_MJPEG, cv2.VideoWriter_fourcc(*"MJPG"),
-                                          30.0, (width, height), not gray)
+                                          30.0, (width, height), True)
             self.writer.set(cv2.VIDEOWRITER_PROP_QUALITY, 95)
         if not self.writer.isOpened():
             raise RuntimeError(f"Could not open a video writer for {self.video_path}")
@@ -259,9 +259,23 @@ class Recorder:
         self.frames.writerow(("frame_index", "t_s", "segment_index"))
         self.count = 0
         self.size = (width, height)
+        self.lossless = lossless
+        self.quality_fallbacks = 0
 
     def write(self, frame: np.ndarray, t_s: float, segment_index: int) -> None:
-        self.writer.write(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if self.gray else frame)
+        if self.lossless:
+            self.writer.write(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if self.gray else frame)
+        else:
+            # Always 3-channel: OpenCV 5.0's built-in MJPEG encoder fails on most real
+            # single-channel frames at quality >= 90 (put_bits assertion), never on BGR.
+            # A mono frame is stored with three equal channels; nothing is lost.
+            try:
+                self.writer.write(frame)
+            except cv2.error:
+                self.quality_fallbacks += 1
+                self.writer.set(cv2.VIDEOWRITER_PROP_QUALITY, 80)
+                self.writer.write(frame)
+                self.writer.set(cv2.VIDEOWRITER_PROP_QUALITY, 95)
         self.frames.writerow((self.count, f"{t_s:.4f}", segment_index))
         self.count += 1
 
@@ -402,6 +416,7 @@ def record(arguments: argparse.Namespace) -> Path:
             "aborted": aborted,
             "video": recorder.video_path.name,
             "video_gray": recorder.gray,
+            "jpeg_quality_fallbacks": recorder.quality_fallbacks,
             "frame_size": list(recorder.size),
             "stored_mirrored": False,
             "camera": "basler" if type(capture).__name__ == "BaslerCameraCapture" else f"opencv:{arguments.camera}",
